@@ -1,0 +1,67 @@
+# 预置提供商模板（dev-design §4.7）：火山方舟图片生成API
+#
+# 来源：火山方舟「图片生成」API 文档（Image generation API）
+#   https://ark.volcengine.com/ark/region:cn-beijing/docs/image-generation-api
+# 接口：POST https://ark.cn-beijing.volces.com/api/plan/v3/images/generations
+# 鉴权：Authorization: Bearer <ARK_API_KEY>（API Key 管理页获取）
+# 响应：{ data: [ { url | b64_json, size, output_format, background } ], usage }，应用解析 data[0]
+#
+# 预置只含 name/api/params_schema 三项（无 api_key），不是 providers/*.yaml；
+# “从预置新增”时用户填写 api_key 后走标准保存流程。
+name: "火山方舟图片生成API"
+api: "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations"
+params_schema:
+  # 注：文档入参 prompt 不在 params_schema 中——应用自动注入
+  #     「全局 system_prompt + 用户提示词」（dev-design §7.1）
+
+  # 保留项：图片传输格式声明（不参与参数合并，见 dev-design §3.2/§7.1）
+  # type: string      → JSON + Base64（本接口仅收 JSON）
+  # encoding: data-url → 按文档要求以 data:image/<格式>;base64,<数据> 传入
+  image:
+    type: string
+    encoding: data-url
+
+  # model（string，必选）：Model ID 或 Endpoint ID（后者可获得限流/计费/监控能力）
+  # 图片生成模型见「模型列表-图片生成能力」；以下为 Seedream-5.5（支持交互编辑）
+  # 其他可选：doubao-seedream-5-0-pro-260628、doubao-seedream-5-0-flash-260915、doubao-seedream-4-0-260415
+  model:
+    type: string
+    default: "doubao-seedream-5-5-261028"
+
+  # size（string）：分辨率档位 1K/1.5K/2K（推荐，宽高比由提示词描述），或「宽x高」像素值
+  # 像素值需满足总像素 [1280x720, 2880x2880]、宽高比 [1/16, 16]（Seedream-5.5 图片生成场景）
+  size:
+    type: string
+    default: "2K"
+
+  # output_format（string）：png / jpeg。默认随模型（Seedream-5.5 为 png，5.0 为 jpeg）；
+  # 预置固定 png，与应用结果落盘扩展名一致
+  output_format:
+    type: string
+    default: "png"
+
+  # response_format（string）：url / b64_json（文档默认 url，链接 24 小时内有效）
+  # 预置默认 b64_json：结果直接落盘，不受下载链路与链接有效期影响；可改回 url
+  response_format:
+    type: string
+    default: "b64_json"
+
+  # watermark（boolean）：true 时在右下角添加「AI 生成」水印标识
+  watermark:
+    type: boolean
+    default: true
+
+  # background（string）：auto / transparent / opaque（透明通道模式）
+  # 仅 Seedream-5.5/5.0 支持且取值范围随模型不同，故不设默认值，按需在高级参数中填写
+  background:
+    type: string
+
+  # safety_identifier（string）：终端用户唯一标识（≤64 英文字符），用于平台合规检测
+  safety_identifier:
+    type: string
+
+# 未纳入的文档参数（超出 params_schema 表达能力或与应用语义冲突，见 dev-design §4.7）：
+#   - optimize_prompt_options / layer_decomposition_options / sequential_image_generation_options：对象类型，
+#     params_schema 仅支持 string/number/integer/boolean 标量（dev-design §3.2）
+#   - stream（流式响应）、sequential_image_generation（组图）、layer_decomposition（图层拆分）：
+#     应用按「单图 + 一次性响应」解析 data[0]，与这些模式冲突

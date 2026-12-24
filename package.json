@@ -1,0 +1,20 @@
+{
+  "name": "image-harness-lite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "轻量 macOS 图片 AI 重绘工具（Tauri 2 + SolidJS）",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "pnpm --filter @image-harness-lite/desktop dev",
+    "build": "pnpm --filter @image-harness-lite/desktop build",
+    "typecheck": "pnpm --filter @image-harness-lite/desktop typecheck",
+    "test": "cargo test",
+    "tauri": "pnpm --filter @image-harness-lite/desktop tauri"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@12.15.0"
+}
