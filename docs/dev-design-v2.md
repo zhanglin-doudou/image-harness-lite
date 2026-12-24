@@ -464,7 +464,7 @@ pub enum AppError {
 src/
   App.tsx                 # 路由（对话 / 设置 两个视图，无路由库，用信号切换）
   pages/
-    Chat.tsx              # 顶部当前配置 + 下拉、消息流、输入区
+    Chat.tsx              # 顶部当前配置 + 下拉、高级参数 Popover、消息流、输入区
     Settings.tsx          # 配置列表、编辑表单、应用设置、清理操作
   components/
     MessageList.tsx  MessageItem.tsx  Composer.tsx  ParamFields.tsx
@@ -485,7 +485,7 @@ src/
 | PRD 要求 | 实现 |
 | -------- | ---- |
 | 顶部当前配置 + 快速切换 | `settings.current_provider_file` 驱动下拉；切换调 `set_current_provider`，历史消息不动 |
-| 高级参数折叠区 | 按当前配置 `params_schema` 动态渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填） |
+| 高级参数 Popover | 入口按钮是 `<header>` 的直接子节点、排在「当前配置」下拉之后、靠最右（ghost 图标按钮，`aria-label=高级参数`）；`ui/popover.tsx`（`@ui-sdk/solid/popover` 包装，`side=bottom` `align=end`）内渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填）；参数值状态在 `pages/Chat.tsx`（`paramOverrides` 信号），发送时随 `send_message` 提交并清空；`params_schema` 无可用字段时不显示入口 |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
 | 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_ref 为选定图片绝对路径），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
 | 右键菜单 | 前端 `contextmenu` 判定目标 → `show_context_menu` 弹 tauri::menu 原生菜单（光标处）；图片=保存/复制/添加到对话，选中文字=复制/剪切，输入框=粘贴（剪贴板空则禁用）；剪贴板与图片解码在 Rust，DOM 侧效果（插入/删除选区、“添加到对话”）经 `context_menu_action` 回 `lib/context-menu.ts` 执行 |

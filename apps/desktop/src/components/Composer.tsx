@@ -2,7 +2,6 @@ import { createSignal } from "solid-js";
 import { Show, type JSX } from "@solidjs/web";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import ParamFields from "~/components/ParamFields";
 import { Button } from "~/components/ui/button";
 import { allowAssetFile } from "~/lib/assets";
 import { draftImage, setDraftImage } from "~/stores/composer";
@@ -12,18 +11,15 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "~/components/ui/input-group";
-import type { ParamSchemaEntry } from "~/lib/ipc";
 import { commitInput } from "~/lib/text-input";
 
 interface Props {
   disabled?: boolean;
   sending?: boolean;
   progress?: string | null;
-  paramsSchema?: Record<string, ParamSchemaEntry>;
   onSend: (input: {
     imagePath: string;
     prompt: string;
-    paramOverrides: Record<string, unknown>;
   }) => void;
 }
 
@@ -35,8 +31,6 @@ const PROGRESS_LABELS: Record<string, string> = {
 
 export default function Composer(props: Props): JSX.Element {
   const [prompt, setPrompt] = createSignal("");
-  const [overrides, setOverrides] = createSignal<Record<string, unknown>>({});
-  const [showAdvanced, setShowAdvanced] = createSignal(false);
 
   const pickImage = async (): Promise<void> => {
     const picked = await open({
@@ -62,12 +56,9 @@ export default function Composer(props: Props): JSX.Element {
     props.onSend({
       imagePath: image,
       prompt: prompt().trim(),
-      paramOverrides: overrides(),
     });
     setPrompt("");
-    setOverrides({});
     setDraftImage(null);
-    setShowAdvanced(false);
   };
 
   return (
@@ -90,29 +81,6 @@ export default function Composer(props: Props): JSX.Element {
             </Button>
           </div>
         )}
-      </Show>
-
-      <Show when={props.paramsSchema && Object.keys(props.paramsSchema).length > 0}>
-        <div class="flex flex-col gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            class="w-fit px-0 text-muted-foreground"
-            onClick={() => setShowAdvanced(!showAdvanced())}
-          >
-            高级参数 {showAdvanced() ? "▲" : "▼"}
-          </Button>
-          <Show when={showAdvanced()}>
-            <div class="flex flex-col gap-2 rounded-lg border border-dashed border-border p-3">
-              <ParamFields
-                schema={props.paramsSchema!}
-                value={overrides()}
-                onChange={setOverrides}
-                disabled={props.disabled || props.sending}
-              />
-            </div>
-          </Show>
-        </div>
       </Show>
 
       <form
