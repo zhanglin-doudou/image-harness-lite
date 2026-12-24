@@ -19,6 +19,8 @@ pub enum AppError {
     ApiUnexpectedResponse(String),
     #[error("存储失败：{0}")]
     Storage(String),
+    #[error("{0}")]
+    Internal(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;

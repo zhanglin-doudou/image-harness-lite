@@ -47,6 +47,7 @@ fn main() {
             commands::clear_image_cache,
             commands::clear_conversation,
             commands::resolve_asset_path,
+            commands::allow_asset_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

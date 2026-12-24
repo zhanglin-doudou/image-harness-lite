@@ -44,7 +44,11 @@ export default function Chat(props: { onOpenSettings: () => void }): JSX.Element
   }): Promise<void> => {
     const file = currentProviderFile();
     if (!file) return;
-    await sendMessage({ ...input, providerFile: file });
+    await sendMessage({
+      ...input,
+      providerFile: file,
+      providerName: currentConfig()?.name,
+    });
   };
 
   const onRetry = async (id: string): Promise<void> => {

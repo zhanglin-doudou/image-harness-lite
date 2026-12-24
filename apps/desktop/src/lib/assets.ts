@@ -14,3 +14,11 @@ export async function assetUrl(reference: string): Promise<string> {
   const absolute = await cmd<string>("resolve_asset_path", { reference });
   return convertFileSrc(absolute);
 }
+
+/**
+ * 把文件对话框选定的图片放行给 asset protocol（单文件白名单）。
+ * asset scope 仅 `$APPCACHE/**`，不放行则预览/乐观上屏的缩略图加载不了。
+ */
+export function allowAssetFile(path: string): Promise<void> {
+  return cmd<void>("allow_asset_file", { path });
+}

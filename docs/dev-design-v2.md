@@ -439,14 +439,15 @@ pub enum AppError {
 | `export_provider` | `file, dest` | — | |
 | `import_provider` | `src, overwrite?: bool, new_name?: string` | `ProviderInfo` | 冲突返回 NameConflict |
 | `list_messages` | — | `Message[]` | 启动加载 |
-| `send_message` | `{ image_path, prompt, provider_file, param_overrides }` | `{ user: Message, assistant: Message }` | §6 流水线；**API 失败时消息已落盘**（user=done，assistant=failed 脱敏摘要），命令返回脱敏错误，前端刷新后可重试 |
-| `retry_message` | `message_id`（failed 的 assistant 消息 id） | `Message` | 以前序 user 消息的 image_ref/text/params 重跑；不新增消息，原地更新该 assistant 消息 |
+| `send_message` | `{ image_path, prompt, provider_file, param_overrides }` | `{ user: Message, assistant: Message }` | §6 流水线；**API 失败时消息已落盘**（user=done，assistant=failed 脱敏摘要），命令返回脱敏错误，前端刷新后可重试；**阻塞工作（压缩 + API 调用）在 `spawn_blocking` 线程池执行**，不阻塞主线程（否则 WebView 卡死、鼠标转圈） |
+| `retry_message` | `message_id`（failed 的 assistant 消息 id） | `Message` | 以前序 user 消息的 image_ref/text/params 重跑；不新增消息，原地更新该 assistant 消息；同 `send_message` 走 `spawn_blocking` |
 | `get_cache_stats` | — | `CacheStats` | 图片/结果缓存条数与字节数 |
 | `clear_image_cache` | — | `number` 清理文件数 | 顺带刷新缓存统计 |
 | `resolve_asset_path` | `reference` | `string` | 相对缓存引用 → 绝对路径（前端 convertFileSrc 加载缩略图）；URL 原样返回 |
+| `allow_asset_file` | `path` | — | 把用户在文件对话框中选定的**单个文件**放行给 asset protocol（否则 scope `$APPCACHE/**` 会拦下缩略图）；发送后由 cache 副本接管 |
 | `clear_conversation` | — | — | |
 
-事件（`emit`）：仅 `send_progress`（`compressing`/`requesting`/`saving`），用于发送按钮 loading 态；消息结果用命令返回值，不用事件推。
+事件（`emit`）：仅 `send_progress`（`compressing`/`requesting`/`saving`），用于消息区 Spinner/计时与输入区状态提示；消息结果用命令返回值，不用事件推。
 
 **约定**：所有 IPC 只传文件路径与 JSON，不传图片字节/Base64（D1）。
 
@@ -483,6 +484,7 @@ src/
 | 顶部当前配置 + 快速切换 | `settings.current_provider_file` 驱动下拉；切换调 `set_current_provider`，历史消息不动 |
 | 高级参数折叠区 | 按当前配置 `params_schema` 动态渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填） |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
+| 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_ref 为选定图片绝对路径），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
 | 接口调用中提示 | `MessageList` 在助手侧（左）渲染 solid-ui `Spinner` + “模型正在思考中…”，右侧附秒级计时“已用时 N 秒”；`sending`（新请求）与 `retryingId`（重试）均计时 |
 | 无配置禁用发送 | `providers` 列表为空或当前无效 → Composer 禁用 + “请先在设置页配置” |
 | api_key 密码型 | `type="password"` + 保存后不回显（列表只显示 `sk-…末4位` 或“已设置”） |

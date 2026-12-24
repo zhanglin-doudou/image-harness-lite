@@ -169,44 +169,57 @@ pub fn list_messages(app: AppHandle) -> AppResult<Vec<Message>> {
     conversation_store(&app)?.load()
 }
 
+/// 发送图片 + 提示词。
+///
+/// 图片压缩 + API 调用是阻塞操作，放 blocking 线程池执行：
+/// 同步命令默认跑在主线程的 invoke 处理里，会卡死 WebView（鼠标转圈、输入不刷新）。
 #[tauri::command]
-pub fn send_message(
+pub async fn send_message(
     app: AppHandle,
     image_path: String,
     prompt: String,
     provider_file: String,
     param_overrides: serde_json::Value,
 ) -> AppResult<pipeline::SendResult> {
-    let store = conversation_store(&app)?;
-    let input = pipeline::SendInput {
-        image_path: PathBuf::from(image_path),
-        prompt,
-        provider_file,
-        param_overrides,
-    };
-    pipeline::send_message(
-        &store,
-        &config_dir(&app)?,
-        &cache_root(&app)?,
-        &input,
-        &|phase| {
-            let _ = app.emit("send_progress", phase);
-        },
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = conversation_store(&app)?;
+        let input = pipeline::SendInput {
+            image_path: PathBuf::from(image_path),
+            prompt,
+            provider_file,
+            param_overrides,
+        };
+        pipeline::send_message(
+            &store,
+            &config_dir(&app)?,
+            &cache_root(&app)?,
+            &input,
+            &|phase| {
+                let _ = app.emit("send_progress", phase);
+            },
+        )
+    })
+    .await
+    .map_err(|_| AppError::Internal("发送任务意外中断，请重试".to_string()))?
 }
 
+/// 重试失败消息；同 `send_message`，阻塞请求走 blocking 线程池不卡主线程
 #[tauri::command]
-pub fn retry_message(app: AppHandle, message_id: String) -> AppResult<Message> {
-    let store = conversation_store(&app)?;
-    pipeline::retry_message(
-        &store,
-        &config_dir(&app)?,
-        &cache_root(&app)?,
-        &message_id,
-        &|phase| {
-            let _ = app.emit("send_progress", phase);
-        },
-    )
+pub async fn retry_message(app: AppHandle, message_id: String) -> AppResult<Message> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = conversation_store(&app)?;
+        pipeline::retry_message(
+            &store,
+            &config_dir(&app)?,
+            &cache_root(&app)?,
+            &message_id,
+            &|phase| {
+                let _ = app.emit("send_progress", phase);
+            },
+        )
+    })
+    .await
+    .map_err(|_| AppError::Internal("重试任务意外中断，请重试".to_string()))?
 }
 
 /// 清空对话：只清 store 消息数组，不触碰 providers/*.yaml 与 settings.yaml
@@ -246,4 +259,14 @@ pub fn resolve_asset_path(app: AppHandle, reference: String) -> AppResult<String
         .join(&reference)
         .to_string_lossy()
         .into_owned())
+}
+
+/// 把用户在文件对话框中选定的**单个文件**放行给 asset protocol。
+/// scope 仅 `$APPCACHE/**`，不放行则选定图片的缩略图（发送前预览、
+/// 乐观上屏的用户消息）会被拦；发送后由 cache 副本接管，不再依赖此放行。
+#[tauri::command]
+pub fn allow_asset_file(app: AppHandle, path: String) -> AppResult<()> {
+    app.asset_protocol_scope()
+        .allow_file(Path::new(&path))
+        .map_err(|e| AppError::Storage(e.to_string()))
 }

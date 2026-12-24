@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import ParamFields from "~/components/ParamFields";
 import { Button } from "~/components/ui/button";
+import { allowAssetFile } from "~/lib/assets";
 import {
   InputGroup,
   InputGroupAddon,
@@ -43,6 +44,8 @@ export default function Composer(props: Props): JSX.Element {
       filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
     });
     if (typeof picked === "string") {
+      // 放行给 asset protocol，预览与消息缩略图才能加载
+      await allowAssetFile(picked);
       setImagePath(picked);
     }
   };

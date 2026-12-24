@@ -31,19 +31,40 @@ export interface SendInput {
   imagePath: string;
   prompt: string;
   providerFile: string;
+  /** 发送时配置名快照，用于乐观上屏消息的 footer */
+  providerName?: string;
   paramOverrides?: Record<string, unknown>;
 }
 
 /**
  * 发送图片 + 提示词。
+ * 点击发送即乐观上屏用户消息（status=pending），调用期间消息区由
+ * Spinner + 秒级计时提示“模型正在思考中”；结束后以 refetch 的落盘消息替换临时消息。
  * API 失败时后端已落盘 user(done)/assistant(failed) 消息（dev-design §10），
  * 因此错误后仍刷新列表，让用户看到可重试的失败消息。
  */
 export async function sendMessage(input: SendInput): Promise<void> {
-  await initProgressListener();
+  // 优先上屏：不等接口返回，先把消息显示出来
+  store.set([
+    ...(store.data() ?? []),
+    {
+      id: `pending-${Date.now()}`,
+      role: "user",
+      text: input.prompt,
+      image_ref: input.imagePath,
+      result_ref: null,
+      provider_name: input.providerName ?? null,
+      provider_file: input.providerFile,
+      params: null,
+      created_at: Math.floor(Date.now() / 1000),
+      status: "pending",
+      ref_cleared: false,
+    },
+  ]);
   setSending(true);
   setSendError(null);
   setSendProgress(null);
+  await initProgressListener();
   try {
     await cmd("send_message", {
       imagePath: input.imagePath,
