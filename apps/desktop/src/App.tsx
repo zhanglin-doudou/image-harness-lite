@@ -4,6 +4,7 @@ import { Button } from "~/components/ui/button";
 import { Toaster } from "~/components/ui/sonner";
 import Chat from "~/pages/Chat";
 import Settings from "~/pages/Settings";
+import { initContextMenu } from "~/lib/context-menu";
 import { initProgressListener } from "~/stores/messages";
 
 type View = "chat" | "settings";
@@ -11,8 +12,9 @@ type View = "chat" | "settings";
 export default function App(): JSX.Element {
   const [view, setView] = createSignal<View>("chat");
 
-  // App 只挂载一次，直接初始化进度事件订阅
+  // App 只挂载一次，直接初始化进度事件订阅与右键菜单
   void initProgressListener();
+  initContextMenu();
 
   return (
     <div class="flex h-screen flex-col bg-background text-foreground">

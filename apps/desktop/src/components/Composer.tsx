@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import ParamFields from "~/components/ParamFields";
 import { Button } from "~/components/ui/button";
 import { allowAssetFile } from "~/lib/assets";
+import { draftImage, setDraftImage } from "~/stores/composer";
 import {
   InputGroup,
   InputGroupAddon,
@@ -33,7 +34,6 @@ const PROGRESS_LABELS: Record<string, string> = {
 };
 
 export default function Composer(props: Props): JSX.Element {
-  const [imagePath, setImagePath] = createSignal<string | null>(null);
   const [prompt, setPrompt] = createSignal("");
   const [overrides, setOverrides] = createSignal<Record<string, unknown>>({});
   const [showAdvanced, setShowAdvanced] = createSignal(false);
@@ -46,18 +46,18 @@ export default function Composer(props: Props): JSX.Element {
     if (typeof picked === "string") {
       // 放行给 asset protocol，预览与消息缩略图才能加载
       await allowAssetFile(picked);
-      setImagePath(picked);
+      setDraftImage(picked);
     }
   };
 
   const canSend = () =>
     !props.disabled &&
     !props.sending &&
-    imagePath() != null &&
+    draftImage() != null &&
     prompt().trim().length > 0;
 
   const send = (): void => {
-    const image = imagePath();
+    const image = draftImage();
     if (!canSend() || image == null) return;
     props.onSend({
       imagePath: image,
@@ -66,26 +66,27 @@ export default function Composer(props: Props): JSX.Element {
     });
     setPrompt("");
     setOverrides({});
-    setImagePath(null);
+    setDraftImage(null);
     setShowAdvanced(false);
   };
 
   return (
     <div class="flex flex-col gap-2 border-t border-border bg-background p-4">
-      <Show when={imagePath()}>
+      <Show when={draftImage()}>
         {(path) => (
           <div class="flex items-center gap-3">
             <img
               class="size-16 rounded-lg border border-border object-cover"
               src={convertFileSrc(path())}
+              data-asset-ref={path()}
               alt="待发送图片"
             />
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setImagePath(null)}
+              onClick={() => setDraftImage(null)}
             >
-              移除图片
+              清空图片
             </Button>
           </div>
         )}
@@ -143,6 +144,7 @@ export default function Composer(props: Props): JSX.Element {
               variant="outline"
               size="sm"
               disabled={props.disabled || props.sending}
+              class="hover:text-sky-600 hover:border-sky-600"
               onClick={() => void pickImage()}
             >
               选择图片

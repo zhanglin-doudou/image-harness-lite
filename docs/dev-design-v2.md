@@ -72,6 +72,7 @@ src-tauri/src/
   cache/
     mod.rs           # cache/images、cache/results 清理、孤儿回收、大小统计
   pipeline.rs        # 发送流程编排（§6）
+  menu.rs            # 右键菜单（tauri::menu 构建/弹出、动作分发、剪贴板，§11.2）
 ```
 
 前端不直接读写任何数据文件，一律经 IPC；文件路径只以引用形式在消息中流转。
@@ -445,9 +446,11 @@ pub enum AppError {
 | `clear_image_cache` | — | `number` 清理文件数 | 顺带刷新缓存统计 |
 | `resolve_asset_path` | `reference` | `string` | 相对缓存引用 → 绝对路径（前端 convertFileSrc 加载缩略图）；URL 原样返回 |
 | `allow_asset_file` | `path` | — | 把用户在文件对话框中选定的**单个文件**放行给 asset protocol（否则 scope `$APPCACHE/**` 会拦下缩略图）；发送后由 cache 副本接管 |
+| `show_context_menu` | `{ request: { kind, reference?, text? } }` | — | kind=image/text/input；`reference` 为图片绝对路径、`text` 为选中文字；构建 tauri::menu 并在光标处弹出（**必须非主线程调用**，见 §11.2 右键菜单） |
+| `save_image_file` | `{ path, dest }` | — | 保存图片：复制到用户在保存对话框中选定的 `dest`（用户显式选择的路径，见 §12 Q13） |
 | `clear_conversation` | — | — | |
 
-事件（`emit`）：仅 `send_progress`（`compressing`/`requesting`/`saving`），用于消息区 Spinner/计时与输入区状态提示；消息结果用命令返回值，不用事件推。
+事件（`emit`）：`send_progress`（`compressing`/`requesting`/`saving`），用于消息区 Spinner/计时与输入区状态提示；`context_menu_action`（右键菜单动作回传，见 §11.2 右键菜单）。消息结果用命令返回值，不用事件推。
 
 **约定**：所有 IPC 只传文件路径与 JSON，不传图片字节/Base64（D1）。
 
@@ -485,6 +488,7 @@ src/
 | 高级参数折叠区 | 按当前配置 `params_schema` 动态渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填） |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
 | 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_ref 为选定图片绝对路径），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
+| 右键菜单 | 前端 `contextmenu` 判定目标 → `show_context_menu` 弹 tauri::menu 原生菜单（光标处）；图片=保存/复制/添加到对话，选中文字=复制/剪切，输入框=粘贴（剪贴板空则禁用）；剪贴板与图片解码在 Rust，DOM 侧效果（插入/删除选区、“添加到对话”）经 `context_menu_action` 回 `lib/context-menu.ts` 执行 |
 | 接口调用中提示 | `MessageList` 在助手侧（左）渲染 solid-ui `Spinner` + “模型正在思考中…”，右侧附秒级计时“已用时 N 秒”；`sending`（新请求）与 `retryingId`（重试）均计时 |
 | 无配置禁用发送 | `providers` 列表为空或当前无效 → Composer 禁用 + “请先在设置页配置” |
 | api_key 密码型 | `type="password"` + 保存后不回显（列表只显示 `sk-…末4位` 或“已设置”） |
@@ -518,6 +522,8 @@ src/
 | Q9 | 预置提供商模板 + `params_schema.image.encoding` 扩展（火山方舟预置） | **已登记并落地**：预置见 §4.7；`image.encoding`（`raw` 默认 / `data-url`）见 §3.2，JSON+Base64 路线按需输出 `data:image/<格式>;base64,<数据>`（火山方舟文档要求该形态） |
 | Q10 | dev 联调环境变量与真实 API 冒烟（火山方舟） | **已登记并落地**：根目录 `.env` 放 `ARK_API_KEY`（gitignore + 0600，**不提交 git**；参考 `.env.example`）；`scripts/ark-smoke.sh` 加载 `.env` 运行 `#[ignore]` 的 `live_` 冒烟用例（§13.1）。Key 只经环境变量注入，不入代码/日志/错误输出 |
 | Q11 | 新增配置弹窗输入框无法输入（缺陷修复） | **已关闭**：根因是 ui-sdk 受控文本组件契约为 `value` + `onValueChange`，传 `onChange` 后状态不更新、组件按微任务把 DOM 回写为旧值；且参数行 `<For>` 按引用 key、行对象每次输入都是新引用导致 DOM 重建丢焦点。已改用 `onValueChange`（含输入法组合期不提交）+ `<For keyed>` 稳定行 id，见 §11.2 受控输入契约 |
+| Q12 | 依赖登记：`tauri-plugin-clipboard-manager`（右键菜单的复制/剪切/粘贴、复制图片到剪贴板、粘贴可用性判断） | **已登记并落地**：剪贴板读写走该插件（arboard 封装）；图片由 Rust 解码为 RGBA 后写入剪贴板，**不经过 IPC 传图片字节**（D1）。注意菜单项创建/弹出内部走 `run_on_main_thread_blocking`，`show_context_menu` 必须在非主线程调用 |
+| Q13 | 「保存图片」写入用户在保存对话框选定的路径，超出 AGENT.md「文件读写仅 app_config_dir/app_cache_dir」 | **已确认为用户显式选择的例外**（同 `export_provider(file, dest)`）：目标路径来自系统保存对话框而非前端任意指定，实现为纯文件拷贝，不改写缓存 |
 
 ***
 

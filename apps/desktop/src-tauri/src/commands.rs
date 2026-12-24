@@ -17,6 +17,7 @@ use crate::config::{ProviderEntry, ProviderInfo, PROVIDERS_DIR};
 use crate::conversation::store::{MessageStore, PluginStore};
 use crate::conversation::{self, Message};
 use crate::error::{AppError, AppResult};
+use crate::menu;
 use crate::pipeline;
 
 fn config_dir(app: &AppHandle) -> AppResult<PathBuf> {
@@ -269,4 +270,28 @@ pub fn allow_asset_file(app: AppHandle, path: String) -> AppResult<()> {
     app.asset_protocol_scope()
         .allow_file(Path::new(&path))
         .map_err(|e| AppError::Storage(e.to_string()))
+}
+
+// ---------- 右键菜单 ----------
+
+/// 弹出右键菜单（tauri::menu 原生菜单，dev-design §11.2）。
+/// 菜单项创建与弹出内部走 `run_on_main_thread_blocking`，主线程调用会死锁，
+/// 因此必须放 blocking 线程池执行。
+#[tauri::command]
+pub async fn show_context_menu(app: AppHandle, request: menu::ContextMenuRequest) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || menu::show(&app, request))
+        .await
+        .map_err(|_| AppError::Internal("右键菜单弹出失败，请重试".to_string()))?
+}
+
+/// 保存图片：复制到用户在保存对话框中选定的 dest（用户显式选择的路径，dev-design §12 Q13）
+#[tauri::command]
+pub async fn save_image_file(path: String, dest: String) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::copy(Path::new(&path), Path::new(&dest))
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| AppError::Internal("保存任务意外中断，请重试".to_string()))?
 }

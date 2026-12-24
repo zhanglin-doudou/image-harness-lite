@@ -11,8 +11,12 @@ export async function assetUrl(reference: string): Promise<string> {
   if (reference.startsWith("http://") || reference.startsWith("https://")) {
     return reference;
   }
-  const absolute = await cmd<string>("resolve_asset_path", { reference });
-  return convertFileSrc(absolute);
+  return convertFileSrc(await resolveAssetPath(reference));
+}
+
+/** 引用（缓存相对路径 / 绝对路径 / URL）→ 绝对路径或 URL（右键菜单等场景用） */
+export function resolveAssetPath(reference: string): Promise<string> {
+  return cmd<string>("resolve_asset_path", { reference });
 }
 
 /**

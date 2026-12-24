@@ -63,6 +63,7 @@ function Thumb(props: {
         <img
           class="max-h-48 max-w-64 cursor-zoom-in rounded-lg object-cover"
           src={url()}
+          data-asset-ref={props.reference}
           alt={props.alt}
           onClick={() => props.onOpen(url())}
         />
