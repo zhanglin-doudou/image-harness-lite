@@ -101,6 +101,7 @@ export default function Chat(props: { onOpenSettings: () => void }): JSX.Element
         messages={messages() ?? []}
         onRetry={(id) => void onRetry(id)}
         retryingId={retryingId()}
+        sending={sending()}
       />
 
       <Show when={sendError() ?? retryError()}>

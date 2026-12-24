@@ -9,6 +9,13 @@ export function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
+/** 秒级时长展示：<1 分钟显示“N 秒”，否则“M 分 S 秒” */
+export function formatDuration(totalSeconds: number): string {
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes} 分 ${totalSeconds % 60} 秒`;
+}
+
 export function formatTime(unixSeconds: number): string {
   const date = new Date(unixSeconds * 1000);
   return date.toLocaleString("zh-CN", {

@@ -474,7 +474,7 @@ src/
 ```
 
 * UI：已接入 `solid-ui`（nova 主题，copy-paste 组件落于 `src/components/ui/`）；对话页使用其 AI 元素（Message / MessageScroller / Bubble / Empty / InputGroup）。（已实现）
-* 状态：`createResource` + `createSignal`，不引入状态库；发送中以 `sending` 信号禁用输入区。
+* 状态：`createResource` + `createSignal`，不引入状态库；发送中以 `sending` 信号禁用输入区，并在消息区助手侧显示 solid-ui `Spinner` + “模型正在思考中…” + 秒级计时（`lib/timer.ts` 的 `createElapsedSeconds`，发送/重试期间计时、结束后归零）。
 
 ### 11.2 关键交互映射
 
@@ -483,6 +483,7 @@ src/
 | 顶部当前配置 + 快速切换 | `settings.current_provider_file` 驱动下拉；切换调 `set_current_provider`，历史消息不动 |
 | 高级参数折叠区 | 按当前配置 `params_schema` 动态渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填） |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
+| 接口调用中提示 | `MessageList` 在助手侧（左）渲染 solid-ui `Spinner` + “模型正在思考中…”，右侧附秒级计时“已用时 N 秒”；`sending`（新请求）与 `retryingId`（重试）均计时 |
 | 无配置禁用发送 | `providers` 列表为空或当前无效 → Composer 禁用 + “请先在设置页配置” |
 | api_key 密码型 | `type="password"` + 保存后不回显（列表只显示 `sk-…末4位` 或“已设置”） |
 | 明文 Key 提示 | ProviderForm 底部常驻提示文案（PRD §3.1.5） |

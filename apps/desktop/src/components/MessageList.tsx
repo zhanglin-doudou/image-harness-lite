@@ -15,6 +15,7 @@ import {
   MessageContent,
   MessageFooter,
 } from '~/components/ui/message';
+import { Spinner } from '~/components/ui/spinner';
 import {
   MessageScroller,
   MessageScrollerContent,
@@ -22,13 +23,30 @@ import {
   MessageScrollerViewport,
 } from '~/components/ui/message-scroller';
 import { assetUrl } from '~/lib/assets';
-import { formatTime } from '~/lib/format';
+import { formatDuration, formatTime } from '~/lib/format';
 import type { Message as ChatMessage } from '~/lib/ipc';
+import { createElapsedSeconds } from '~/lib/timer';
 
 interface Props {
   messages: ChatMessage[];
   onRetry: (id: string) => void;
   retryingId?: string | null;
+  sending?: boolean;
+}
+
+/** 思考中指示：Spinner + 文案 + 秒级计时 */
+function ThinkingIndicator(props: { seconds: number }): JSX.Element {
+  return (
+    <div
+      class="flex items-center gap-2 text-sm text-muted-foreground"
+      role="status"
+      aria-live="polite"
+    >
+      <Spinner />
+      <span>模型正在思考中…</span>
+      <span class="tabular-nums">已用时 {formatDuration(props.seconds)}</span>
+    </div>
+  );
 }
 
 /** 缩略图：相对缓存引用经 assetUrl 解析，点击放大 */
@@ -57,6 +75,7 @@ function MessageItem(props: {
   message: ChatMessage;
   onRetry: (id: string) => void;
   retrying: boolean;
+  elapsed: () => number;
   onOpen: (url: string) => void;
 }): JSX.Element {
   const message = () => props.message;
@@ -116,15 +135,21 @@ function MessageItem(props: {
           </Show>
 
           <Show when={failed}>
-            <Button
-              variant="outline"
-              size="sm"
-              class="max-w-[240px]"
-              disabled={props.retrying}
-              onClick={() => props.onRetry(message().id)}
+            <Show
+              when={props.retrying}
+              fallback={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="max-w-[240px]"
+                  onClick={() => props.onRetry(message().id)}
+                >
+                  重试
+                </Button>
+              }
             >
-              {props.retrying ? '重试中…' : '重试'}
-            </Button>
+              <ThinkingIndicator seconds={props.elapsed()} />
+            </Show>
           </Show>
         </MessageContent>
         <Show when={!failed}>
@@ -142,11 +167,14 @@ function MessageItem(props: {
 
 export default function MessageList(props: Props): JSX.Element {
   const [lightbox, setLightbox] = createSignal<string | null>(null);
+  const elapsed = createElapsedSeconds(
+    () => Boolean(props.sending) || props.retryingId != null,
+  );
 
   return (
     <div class="min-h-0 flex-1">
       <Show
-        when={props.messages.length > 0}
+        when={props.messages.length > 0 || Boolean(props.sending)}
         fallback={
           <Empty class="h-full">
             <EmptyHeader>
@@ -184,10 +212,20 @@ export default function MessageList(props: Props): JSX.Element {
                     message={message}
                     onRetry={props.onRetry}
                     retrying={props.retryingId === message.id}
+                    elapsed={elapsed}
                     onOpen={setLightbox}
                   />
                 )}
               </For>
+              <Show when={props.sending}>
+                <MessageScrollerItem>
+                  <Message align="start">
+                    <MessageContent>
+                      <ThinkingIndicator seconds={elapsed()} />
+                    </MessageContent>
+                  </Message>
+                </MessageScrollerItem>
+              </Show>
             </MessageScrollerContent>
           </MessageScrollerViewport>
         </MessageScroller>
