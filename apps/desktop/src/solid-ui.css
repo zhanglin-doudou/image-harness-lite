@@ -413,3 +413,130 @@
     @apply bg-background text-foreground;
   }
 }
+
+/* ====================================================================
+   Compatibility fallbacks for older WebKit (Intel Macs, etc.)
+   ====================================================================
+
+   Problem 1 – oklch() not supported (Safari < 15.4 / macOS < 12.3):
+     Every theme colour uses oklch(); without support they become
+     "invalid at computed-value time" and inherit the parent colour.
+
+   Problem 2 – color-mix() not supported (Safari < 16.2 / macOS < 13.1):
+     Tailwind v4 emits an unconditional fallback such as
+       background-color: var(--destructive)   (fully opaque)
+     before the @supports-wrapped color-mix() declaration.  On browsers
+     without color-mix() the opaque fallback makes destructive buttons
+     render red-on-red (invisible text).
+   ==================================================================== */
+
+/* 1. oklch() → hsl() fallback */
+@supports not (color: oklch(0 0 0)) {
+  :root {
+    --background: hsl(0, 0%, 100%);
+    --foreground: hsl(0, 0%, 4%);
+    --card: hsl(0, 0%, 100%);
+    --card-foreground: hsl(0, 0%, 4%);
+    --popover: hsl(0, 0%, 100%);
+    --popover-foreground: hsl(0, 0%, 4%);
+    --primary: hsl(0, 0%, 9%);
+    --primary-foreground: hsl(0, 0%, 98%);
+    --secondary: hsl(0, 0%, 96%);
+    --secondary-foreground: hsl(0, 0%, 9%);
+    --muted: hsl(0, 0%, 96%);
+    --muted-foreground: hsl(0, 0%, 46%);
+    --accent: hsl(0, 0%, 96%);
+    --accent-foreground: hsl(0, 0%, 9%);
+    --destructive: hsl(0, 72%, 51%);
+    --border: hsl(0, 0%, 90%);
+    --input: hsl(0, 0%, 90%);
+    --ring: hsl(0, 0%, 63%);
+    --chart-1: hsl(0, 0%, 87%);
+    --chart-2: hsl(0, 0%, 46%);
+    --chart-3: hsl(0, 0%, 33%);
+    --chart-4: hsl(0, 0%, 26%);
+    --chart-5: hsl(0, 0%, 15%);
+    --sidebar: hsl(0, 0%, 98%);
+    --sidebar-foreground: hsl(0, 0%, 4%);
+    --sidebar-primary: hsl(0, 0%, 9%);
+    --sidebar-primary-foreground: hsl(0, 0%, 98%);
+    --sidebar-accent: hsl(0, 0%, 96%);
+    --sidebar-accent-foreground: hsl(0, 0%, 9%);
+    --sidebar-border: hsl(0, 0%, 90%);
+    --sidebar-ring: hsl(0, 0%, 63%);
+  }
+
+  .dark {
+    --background: hsl(0, 0%, 4%);
+    --foreground: hsl(0, 0%, 98%);
+    --card: hsl(0, 0%, 9%);
+    --card-foreground: hsl(0, 0%, 98%);
+    --popover: hsl(0, 0%, 9%);
+    --popover-foreground: hsl(0, 0%, 98%);
+    --primary: hsl(0, 0%, 90%);
+    --primary-foreground: hsl(0, 0%, 9%);
+    --secondary: hsl(0, 0%, 15%);
+    --secondary-foreground: hsl(0, 0%, 98%);
+    --muted: hsl(0, 0%, 15%);
+    --muted-foreground: hsl(0, 0%, 63%);
+    --accent: hsl(0, 0%, 15%);
+    --accent-foreground: hsl(0, 0%, 98%);
+    --destructive: hsl(0, 84%, 60%);
+    --border: hsla(0, 0%, 100%, 0.1);
+    --input: hsla(0, 0%, 100%, 0.15);
+    --ring: hsl(0, 0%, 46%);
+    --chart-1: hsl(0, 0%, 87%);
+    --chart-2: hsl(0, 0%, 46%);
+    --chart-3: hsl(0, 0%, 33%);
+    --chart-4: hsl(0, 0%, 26%);
+    --chart-5: hsl(0, 0%, 15%);
+    --sidebar: hsl(0, 0%, 9%);
+    --sidebar-foreground: hsl(0, 0%, 98%);
+    --sidebar-primary: hsl(220, 70%, 50%);
+    --sidebar-primary-foreground: hsl(0, 0%, 98%);
+    --sidebar-accent: hsl(0, 0%, 15%);
+    --sidebar-accent-foreground: hsl(0, 0%, 98%);
+    --sidebar-border: hsla(0, 0%, 100%, 0.1);
+    --sidebar-ring: hsl(0, 0%, 46%);
+  }
+}
+
+/* 2. color-mix() fallback – replace Tailwind's opaque fallback with
+      pre-computed transparent equivalents so opacity-modified utilities
+      (bg-destructive/10, ring-destructive/20, …) actually look right. */
+@supports not (color: color-mix(in lab, red, red)) {
+  /* ---- destructive – light ---- */
+  .bg-destructive\/10 { background-color: hsla(0, 72%, 51%, 0.1); }
+  .hover\:bg-destructive\/20:hover { background-color: hsla(0, 72%, 51%, 0.2); }
+  .focus-visible\:border-destructive\/40:focus-visible { border-color: hsla(0, 72%, 51%, 0.4); }
+  .focus-visible\:ring-destructive\/20:focus-visible { --tw-ring-color: hsla(0, 72%, 51%, 0.2); }
+  .aria-invalid\:ring-destructive\/20[aria-invalid="true"] { --tw-ring-color: hsla(0, 72%, 51%, 0.2); }
+  .has-\[\[data-slot\]\[aria-invalid\=true\]\]\:ring-destructive\/20:has([data-slot][aria-invalid="true"]) { --tw-ring-color: hsla(0, 72%, 51%, 0.2); }
+  :is(.\*\:data-\[slot\=bubble-content\]\:bg-destructive\/10>*)[data-slot="bubble-content"] { background-color: hsla(0, 72%, 51%, 0.1); }
+  .\[\&\>\[data-slot\=bubble-content\]\:is\(button\,a\)\:hover\]\:bg-destructive\/20>[data-slot="bubble-content"]:is(button, a):hover { background-color: hsla(0, 72%, 51%, 0.2); }
+
+  /* ---- destructive – dark ---- */
+  .dark\:bg-destructive\/20:is(.dark *) { background-color: hsla(0, 84%, 60%, 0.2); }
+  .dark\:hover\:bg-destructive\/30:is(.dark *):hover { background-color: hsla(0, 84%, 60%, 0.3); }
+  .dark\:focus-visible\:ring-destructive\/40:is(.dark *):focus-visible { --tw-ring-color: hsla(0, 84%, 60%, 0.4); }
+  .dark\:aria-invalid\:border-destructive\/50:is(.dark *)[aria-invalid="true"] { border-color: hsla(0, 84%, 60%, 0.5); }
+  .dark\:aria-invalid\:ring-destructive\/40:is(.dark *)[aria-invalid="true"] { --tw-ring-color: hsla(0, 84%, 60%, 0.4); }
+  .dark\:has-\[\[data-slot\]\[aria-invalid\=true\]\]\:ring-destructive\/40:is(.dark *):has([data-slot][aria-invalid="true"]) { --tw-ring-color: hsla(0, 84%, 60%, 0.4); }
+  :is(.dark\:\*\:data-\[slot\=bubble-content\]\:bg-destructive\/20:is(.dark *)>*)[data-slot="bubble-content"] { background-color: hsla(0, 84%, 60%, 0.2); }
+  .dark\:\[\&\>\[data-slot\=bubble-content\]\:is\(button\,a\)\:hover\]\:bg-destructive\/30:is(.dark *)>[data-slot="bubble-content"]:is(button, a):hover { background-color: hsla(0, 84%, 60%, 0.3); }
+
+  /* ---- other common opacity-modified utilities ---- */
+  .bg-muted\/50 { background-color: hsla(0, 0%, 96%, 0.5); }
+  .hover\:bg-primary\/80:hover { background-color: hsla(0, 0%, 9%, 0.8); }
+  .\[a\]\:hover\:bg-primary\/80:is(a):hover { background-color: hsla(0, 0%, 9%, 0.8); }
+  .\[\&\>\[data-slot\=bubble-content\]\:is\(button\,a\)\:hover\]\:bg-primary\/80>[data-slot="bubble-content"]:is(button, a):hover { background-color: hsla(0, 0%, 9%, 0.8); }
+  .\[a\]\:hover\:bg-secondary\/80:is(a):hover { background-color: hsla(0, 0%, 96%, 0.8); }
+  .ring-foreground\/10 { --tw-ring-color: hsla(0, 0%, 4%, 0.1); }
+  .focus-visible\:ring-ring\/50:focus-visible { --tw-ring-color: hsla(0, 0%, 63%, 0.5); }
+  .\[button\,a\]\:focus-visible\:ring-ring\/50:is(button, a):focus-visible { --tw-ring-color: hsla(0, 0%, 63%, 0.5); }
+
+  /* dark-mode opacity variants of the above */
+  .dark .bg-muted\/50 { background-color: hsla(0, 0%, 15%, 0.5); }
+  .dark .ring-foreground\/10 { --tw-ring-color: hsla(0, 0%, 98%, 0.1); }
+  .dark .focus-visible\:ring-ring\/50:focus-visible { --tw-ring-color: hsla(0, 0%, 46%, 0.5); }
+}
