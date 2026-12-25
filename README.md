@@ -18,13 +18,45 @@ docs/                    PRD 与开发设计
 
 pnpm workspace + cargo workspace 双清单 monorepo。
 
+## 开发环境准备
+
+安装 `Xcode Command Line Tools`
+
+``` bash
+# 安装命令
+xcode-select --install
+
+# 验证
+xcode-select -p
+# 预期输出：/Library/Developer/CommandLineTools
+```
+
+使用 `rustup` 管理工具链
+``` bash
+# 安装
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# 安装后务必重启终端，然后再验证
+rustc --version
+cargo --version
+```
+安装 `Tauri CLI`
+``` bash
+# 安装
+cargo install tauri-cli --version "^2"
+
+# 验证，会输出当前环境的诊断信息
+cargo tauri info
+```
+
+最后，确认 `Node.js` 版本 `>= 20`
 ## 常用命令
 
 ```bash
 pnpm install              # 安装前端依赖
 pnpm dev                  # 前端开发（Vite）
 pnpm tauri dev            # 启动桌面应用开发模式
-pnpm tauri build          # 打包 DMG
+pnpm tauri build          # 打包 DMG ，适配intel芯片添加参数 --target universal-apple-darwin
 pnpm typecheck            # TS 类型检查
 
 cargo test                # Rust 单测（仓库根执行，workspace）

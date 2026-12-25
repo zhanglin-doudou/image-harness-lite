@@ -5,6 +5,7 @@ import { Toaster } from "~/components/ui/sonner";
 import Chat from "~/pages/Chat";
 import Settings from "~/pages/Settings";
 import { initContextMenu } from "~/lib/context-menu";
+import logo from "~/assets/logo.png";
 import { initProgressListener } from "~/stores/messages";
 
 type View = "chat" | "settings";
@@ -19,7 +20,8 @@ export default function App(): JSX.Element {
   return (
     <div class="flex h-screen flex-col bg-background text-foreground">
       <header class="flex items-center gap-2 border-b border-border px-4 py-2.5">
-        <span class="mr-auto text-sm font-medium">Image Harness Lite</span>
+        <img src={logo} alt="Image Harness Lite logo" class="h-8 w-8 rounded" />
+        <span class="mr-auto text-sm font-medium">欢迎光临～</span>
         <Button
           variant={view() === "chat" ? "default" : "ghost"}
           size="sm"
