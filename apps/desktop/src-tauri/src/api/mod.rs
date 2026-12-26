@@ -4,13 +4,13 @@
 //! - 认证统一 `Authorization: Bearer <api_key>`
 //! - BodyStyle 由 `params_schema.image.type` 决定（types.rs）
 //! - multipart 路线：文件字段 `image` + 文本字段 `prompt` + 额外参数文本字段
-//! - JSON 路线：`image` = Base64 字符串（string[] 时单元素数组），参数并入顶层
+//! - JSON 路线：`image` = Base64 字符串（`string[]` 时为字符串数组，多图逐张编码），参数并入顶层
 //! - system_prompt 注入 prompt 前缀（pipeline 负责拼接）
 //! - 响应：`{"data":[{"b64_json"|"url": ...}, ...]}` 全量解析（多图/图层），兼容顶层 `b64_json`/`url`
 
 pub mod types;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -53,11 +53,12 @@ fn agent() -> ureq::Agent {
 }
 
 /// 组装并发送请求。所有对外错误经 `error::redact` 脱敏（不含 api_key）。
+/// `image_paths` 为压缩后的缓存图片；多图仅 `string[]`（`JsonBase64 { array: true }`）形态支持。
 pub fn call(
     provider: &ProviderConfig,
     style: BodyStyle,
     prompt: &str,
-    image_path: &Path,
+    image_paths: &[PathBuf],
     params: &Value,
 ) -> AppResult<ApiResponse> {
     let auth = format!("Bearer {}", provider.api_key);
@@ -69,9 +70,11 @@ pub fn call(
                 // 嵌套对象展开为点号字段名（dev-design §7.1），参数值需要活过 send 调用
                 let param_pairs: Vec<(String, String)> = types::flatten_params(params);
                 let mut form = Form::new().text(PROMPT_FIELD, prompt);
-                form = form
-                    .file(IMAGE_FIELD, image_path)
-                    .map_err(|e| AppError::Image(format!("读取图片失败：{e}")))?;
+                for image_path in image_paths {
+                    form = form
+                        .file(IMAGE_FIELD, image_path)
+                        .map_err(|e| AppError::Image(format!("读取图片失败：{e}")))?;
+                }
                 for (key, value) in &param_pairs {
                     form = form.text(key, value);
                 }
@@ -82,12 +85,18 @@ pub fn call(
                     .map_err(map_ureq_err)?
             }
             BodyStyle::JsonBase64 { array } => {
-                // 编码形态由 params_schema.image.encoding 决定（dev-design §3.2/§5.3）
-                let image_b64 = match schema::image_encoding(&provider.params_schema) {
-                    ImageEncoding::DataUrl => crate::image::base64::encode_data_url(image_path)?,
-                    ImageEncoding::Raw => crate::image::base64::encode_file(image_path)?,
-                };
-                let body = types::build_json_body(prompt, &image_b64, array, params)
+                // 编码形态由 params_schema.image.encoding 决定（dev-design §3.2/§5.3）；
+                // string[] 形态逐张编码组装数组，保持输入顺序
+                let mut images_b64 = Vec::with_capacity(image_paths.len());
+                for image_path in image_paths {
+                    images_b64.push(match schema::image_encoding(&provider.params_schema) {
+                        ImageEncoding::DataUrl => {
+                            crate::image::base64::encode_data_url(image_path)?
+                        }
+                        ImageEncoding::Raw => crate::image::base64::encode_file(image_path)?,
+                    });
+                }
+                let body = types::build_json_body(prompt, &images_b64, array, params)
                     .map_err(AppError::ConfigInvalid)?;
                 agent
                     .post(provider.api.as_str())
@@ -342,8 +351,42 @@ mod tests {
             &provider(&format!("{}/edits", server.url())),
             BodyStyle::JsonBase64 { array: false },
             "p",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &json!({"model": "m"}),
+        )
+        .unwrap();
+
+        mock.assert();
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("aGVsbG8="));
+    }
+
+    #[test]
+    fn call_json路线_array形态_多图逐张编码入数组() {
+        let mut server = mockito::Server::new();
+        // 两张图（tiny_png 编码后同串）按数组形态逐张入 image 字段
+        let mock = server
+            .mock("POST", "/edits")
+            .match_body(mockito::Matcher::Regex(
+                r#""image":\["[A-Za-z0-9+/=]+","[A-Za-z0-9+/=]+"\]"#.to_string(),
+            ))
+            .with_status(200)
+            .with_body(r#"{"data":[{"b64_json":"aGVsbG8="}]}"#)
+            .create();
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.png");
+        std::fs::write(&first, tiny_png()).unwrap();
+        let mut second_bytes = tiny_png();
+        second_bytes.push(0);
+        let second = dir.path().join("second.png");
+        std::fs::write(&second, second_bytes).unwrap();
+
+        let resp = call(
+            &provider(&format!("{}/edits", server.url())),
+            BodyStyle::JsonBase64 { array: true },
+            "p",
+            &[first, second],
+            &json!({}),
         )
         .unwrap();
 
@@ -373,7 +416,7 @@ mod tests {
             &provider_with_schema(&format!("{}/edits", server.url()), schema),
             BodyStyle::JsonBase64 { array: false },
             "p",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &json!({}),
         )
         .unwrap();
@@ -402,7 +445,7 @@ mod tests {
             &provider(&format!("{}/edits", server.url())),
             BodyStyle::Multipart,
             "p",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &json!({"size": "512x512"}),
         )
         .unwrap();
@@ -428,7 +471,7 @@ mod tests {
             &provider(&format!("{}/edits", server.url())),
             BodyStyle::Multipart,
             "p",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &json!({}),
         )
         .unwrap_err();
@@ -513,7 +556,7 @@ mod tests {
             &provider,
             BodyStyle::from(image_style(&provider.params_schema)),
             "给这张图添加一圈细的红色边框",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &params,
         )
         .expect("预置链路应调用成功（检查 ARK_API_KEY 是否有效、模型是否开通）");
@@ -568,7 +611,7 @@ mod tests {
             &provider,
             BodyStyle::from(image_style(&provider.params_schema)),
             "把这张图拆分为背景和主体两个图层",
-            &image_path,
+            std::slice::from_ref(&image_path),
             &params,
         )
         .expect("图层拆分链路应调用成功（检查模型是否支持图层拆分）");

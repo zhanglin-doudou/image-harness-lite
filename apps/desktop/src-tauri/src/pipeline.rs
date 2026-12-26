@@ -4,7 +4,7 @@
 //! - API 调用前失败（无配置/配置无效/图片处理）→ 直接返回错误，不写消息
 //! - API 调用失败 → user 消息保留（status: done）、assistant 标记 failed（脱敏摘要），
 //!   返回错误；前端刷新后可对 failed 消息重试
-//! - 重试以原 user 消息的 image_ref/text/params 重跑请求，复用压缩缓存
+//! - 重试以原 user 消息的 image_refs（旧数据 image_ref）/text/params 重跑请求，复用压缩缓存
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +21,8 @@ use crate::image;
 
 #[derive(Debug, Clone)]
 pub struct SendInput {
-    pub image_path: PathBuf,
+    /// 输入图片绝对路径；多图仅 `params_schema.image.type: string[]` 形态支持
+    pub image_paths: Vec<PathBuf>,
     pub prompt: String,
     /// 当前配置文件名；为空时回退 settings.current_provider_file
     pub provider_file: String,
@@ -57,32 +58,49 @@ pub fn send_message(
     .ok_or(AppError::NoProvider)?;
     let provider = load_provider(config_dir, &provider_file)?;
 
-    // 3：压缩 + 缓存去重（命中跳过压缩）
+    // 3：逐张压缩 + 缓存去重（命中跳过压缩）；多图仅 `string[]` 形态支持（dev-design §7.1）
+    let style = BodyStyle::from(schema::image_style(&provider.params_schema));
+    if input.image_paths.is_empty() {
+        return Err(AppError::Image("请先选择图片".to_string()));
+    }
+    if input.image_paths.len() > 1 && !matches!(style, BodyStyle::JsonBase64 { array: true }) {
+        return Err(AppError::Image(
+            "当前配置的图片传输格式不支持多张图片，请只保留一张".to_string(),
+        ));
+    }
+
     progress(PHASE_COMPRESSING);
-    let compressed = image::prepare(
-        &input.image_path,
-        &cache_root.join(crate::cache::IMAGES_DIR),
-    )?;
-    log::debug!(
-        "图片处理：{}（{} -> {} bytes，缓存命中 {}，sha256 {}）",
-        compressed.path.display(),
-        compressed.bytes_before,
-        compressed.bytes_after,
-        compressed.from_cache,
-        compressed.sha256
-    );
+    let mut compressed_images = Vec::with_capacity(input.image_paths.len());
+    for image_path in &input.image_paths {
+        let compressed = image::prepare(image_path, &cache_root.join(crate::cache::IMAGES_DIR))?;
+        log::debug!(
+            "图片处理：{}（{} -> {} bytes，缓存命中 {}，sha256 {}）",
+            compressed.path.display(),
+            compressed.bytes_before,
+            compressed.bytes_after,
+            compressed.from_cache,
+            compressed.sha256
+        );
+        compressed_images.push(compressed);
+    }
 
     // 4–5：参数合并与请求形态（API 调用前失败不写消息）
-    let style = BodyStyle::from(schema::image_style(&provider.params_schema));
     let params = api::types::merge_params(&provider.params_schema, &input.param_overrides)
         .map_err(AppError::ConfigInvalid)?;
     let prompt = build_prompt(&settings, &input.prompt);
+
+    // 引用存相对缓存根的路径（dev-design D5）；image_ref 保留第一张兼容旧数据
+    let image_refs: Vec<String> = compressed_images
+        .iter()
+        .map(|compressed| cache_relative(&compressed.path, cache_root))
+        .collect();
 
     let user = Message {
         id: Uuid::new_v4().to_string(),
         role: Role::User,
         text: input.prompt.clone(),
-        image_ref: Some(cache_relative(&compressed.path, cache_root)),
+        image_ref: image_refs.first().cloned(),
+        image_refs,
         result_ref: None,
         result_refs: Vec::new(),
         provider_name: Some(provider.name.clone()),
@@ -93,9 +111,13 @@ pub fn send_message(
         ref_cleared: false,
     };
 
-    // 6：API 调用
+    // 6：API 调用（保持输入顺序逐张发送）
     progress(PHASE_REQUESTING);
-    let response = api::call(&provider, style, &prompt, &compressed.path, &params);
+    let image_paths: Vec<PathBuf> = compressed_images
+        .iter()
+        .map(|compressed| compressed.path.clone())
+        .collect();
+    let response = api::call(&provider, style, &prompt, &image_paths, &params);
 
     let assistant = match response {
         Ok(response) => {
@@ -106,6 +128,7 @@ pub fn send_message(
                 role: Role::Assistant,
                 text: String::new(),
                 image_ref: None,
+                image_refs: Vec::new(),
                 result_ref: result_refs.first().cloned(),
                 result_refs,
                 provider_name: Some(provider.name.clone()),
@@ -123,6 +146,7 @@ pub fn send_message(
                 role: Role::Assistant,
                 text: error.to_string(),
                 image_ref: None,
+                image_refs: Vec::new(),
                 result_ref: None,
                 result_refs: Vec::new(),
                 provider_name: Some(provider.name.clone()),
@@ -142,7 +166,7 @@ pub fn send_message(
     Ok(SendResult { user, assistant })
 }
 
-/// 重试：以原 user 消息的 image_ref/text/params 重跑请求（dev-design §6 失败语义）
+/// 重试：以原 user 消息的 image_refs（旧数据 image_ref）/text/params 重跑请求（dev-design §6 失败语义）
 pub fn retry_message(
     store: &dyn MessageStore,
     config_dir: &Path,
@@ -165,12 +189,16 @@ pub fn retry_message(
         .cloned()
         .ok_or_else(|| AppError::Storage("找不到原始用户消息".to_string()))?;
 
-    let image_ref = user
-        .image_ref
-        .clone()
-        .ok_or_else(|| AppError::Image("原图片已清理，无法重试".to_string()))?;
-    let image_path = cache_root.join(&image_ref);
-    if !image_path.exists() {
+    let image_refs: Vec<String> = if user.image_refs.is_empty() {
+        user.image_ref.iter().cloned().collect()
+    } else {
+        user.image_refs.clone()
+    };
+    if image_refs.is_empty() {
+        return Err(AppError::Image("原图片已清理，无法重试".to_string()));
+    }
+    let image_paths: Vec<PathBuf> = image_refs.iter().map(|r| cache_root.join(r)).collect();
+    if image_paths.iter().any(|p| !p.exists()) {
         return Err(AppError::Image("原图片缓存已清理，请重新发送".to_string()));
     }
 
@@ -186,6 +214,12 @@ pub fn retry_message(
         .ok_or(AppError::NoProvider)?;
     let provider = load_provider(config_dir, &provider_file)?;
     let style = BodyStyle::from(schema::image_style(&provider.params_schema));
+    // 多图仅 `string[]` 形态支持（dev-design §7.1），切换配置后重试多图需拒绝
+    if image_paths.len() > 1 && !matches!(style, BodyStyle::JsonBase64 { array: true }) {
+        return Err(AppError::Image(
+            "当前配置的图片传输格式不支持多张图片，请只保留一张".to_string(),
+        ));
+    }
 
     let settings = config::load_settings(config_dir)?;
     let prompt = build_prompt(&settings, &user.text);
@@ -197,7 +231,7 @@ pub fn retry_message(
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
 
     progress(PHASE_REQUESTING);
-    let response = api::call(&provider, style, &prompt, &image_path, &params);
+    let response = api::call(&provider, style, &prompt, &image_paths, &params);
 
     let now = conversation::now_ts();
     match response {
@@ -374,11 +408,81 @@ mod tests {
 
     fn send_input(env: &Env, overrides: Value) -> SendInput {
         SendInput {
-            image_path: env.image_path.clone(),
+            image_paths: vec![env.image_path.clone()],
             prompt: "用户提示词".to_string(),
             provider_file: "test.yaml".to_string(),
             param_overrides: overrides,
         }
+    }
+
+    /// 多图输入：在环境目录下另写一张内容不同的图，与主图一起发送
+    fn send_input_multi(env: &Env, overrides: Value) -> SendInput {
+        let second = env.image_path.with_file_name("second.png");
+        let mut bytes = tiny_png();
+        bytes.push(0);
+        std::fs::write(&second, bytes).unwrap();
+        SendInput {
+            image_paths: vec![env.image_path.clone(), second],
+            ..send_input(env, overrides)
+        }
+    }
+
+    #[test]
+    fn send_多图输入_string数组形态_逐张写入image_refs() {
+        let mut env = setup_env("image: {type: 'string[]'}");
+        // 两张图（内容不同）逐张 base64 编码组成数组
+        let mock = env
+            .server
+            .mock("POST", "/edits")
+            .match_body(mockito::Matcher::Regex(
+                r#""image":\["[A-Za-z0-9+/=]+","[A-Za-z0-9+/=]+"\]"#.to_string(),
+            ))
+            .with_status(200)
+            .with_body(r#"{"data":[{"b64_json":"aGVsbG8="}]}"#)
+            .create();
+
+        let result = send_message(
+            &env.store,
+            &env.config_dir,
+            &env.cache_root,
+            &send_input_multi(&env, json!({})),
+            &|_| {},
+        )
+        .unwrap();
+
+        mock.assert();
+        assert_eq!(result.user.image_refs.len(), 2, "两张输入图逐条落引用");
+        assert_eq!(
+            result.user.image_ref.as_deref(),
+            Some(result.user.image_refs[0].as_str()),
+            "image_ref 兼容旧数据取第一张"
+        );
+        let images_dir = env.cache_root.join(crate::cache::IMAGES_DIR);
+        let cache_files = std::fs::read_dir(images_dir).unwrap().count();
+        assert_eq!(cache_files, 2, "两张不同图片各一份压缩缓存");
+    }
+
+    #[test]
+    fn send_多图输入_非数组形态拒绝且不写消息() {
+        let mut env = setup_env("image: {type: string}");
+        let mock = env.server.mock("POST", "/edits").expect(0).create();
+
+        let err = send_message(
+            &env.store,
+            &env.config_dir,
+            &env.cache_root,
+            &send_input_multi(&env, json!({})),
+            &|_| {},
+        )
+        .unwrap_err();
+
+        mock.assert();
+        assert!(matches!(err, AppError::Image(_)));
+        assert!(err.to_string().contains("不支持多张图片"));
+        assert!(
+            env.store.load().unwrap().is_empty(),
+            "API 调用前失败不写消息"
+        );
     }
 
     #[test]

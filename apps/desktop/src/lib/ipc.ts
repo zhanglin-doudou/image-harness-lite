@@ -57,7 +57,10 @@ export interface Message {
   id: string;
   role: MessageRole;
   text: string;
+  /** 用户上传图片（第一张，兼容旧数据） */
   image_ref?: string | null;
+  /** 用户上传的全部图片（多图场景）；旧数据为空时回退 image_ref */
+  image_refs?: string[] | null;
   result_ref?: string | null;
   /** 全部生成结果（图层拆分/组图多图）；旧数据为空时回退 result_ref */
   result_refs?: string[] | null;

@@ -3,7 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { toast } from "solid-sonner";
 import { resolveAssetPath } from "~/lib/assets";
 import { cmd } from "~/lib/ipc";
-import { setDraftImage } from "~/stores/composer";
+import { addDraftImages } from "~/stores/composer";
 
 /** Rust `menu::MenuAction` 的前端形态（dev-design §10 事件 `context_menu_action`） */
 export type MenuAction =
@@ -129,7 +129,7 @@ async function handleAction(payload: MenuAction): Promise<void> {
       break;
     }
     case "add_to_conversation":
-      setDraftImage(payload.reference);
+      addDraftImages([payload.reference]);
       toast.success("已添加到对话");
       break;
     case "copy_image":

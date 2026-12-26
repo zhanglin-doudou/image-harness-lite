@@ -124,7 +124,8 @@ pub struct Message {
     pub id: String,                   // uuid v4（uuid crate，无 JS 依赖）
     pub role: Role,                   // User | Assistant
     pub text: String,
-    pub image_ref: Option<String>,    // cache/images/<hash>.<ext>（相对缓存根）
+    pub image_ref: Option<String>,    // cache/images/<hash>.<ext>（相对缓存根；第一张，兼容旧数据）
+    pub image_refs: Vec<String>,      // 用户上传的全部图片（多图场景）；旧数据为空时前端回退 image_ref
     pub result_ref: Option<String>,   // cache/results/<id>-1.png 或远程 URL（第一张，兼容旧数据）
     pub result_refs: Vec<String>,     // 全部生成结果（多图场景）；旧数据为空时前端回退 result_ref
     pub provider_name: Option<String>,
@@ -177,7 +178,7 @@ params_schema:
 | `image.type` 取值 | 传输方式 | 说明 |
 | ---------------- | -------- | ---- |
 | `string` | JSON + Base64 字符串 | 图片字段为单个 Base64 字符串 |
-| `string[]` | JSON + Base64 数组 | 图片字段为 Base64 字符串数组（多图接口），MVP 单图包装为单元素数组 |
+| `string[]` | JSON + Base64 数组 | 图片字段为 Base64 字符串数组（多图接口），多张输入图逐张编码入数组 |
 | `multipart` | multipart 文件字段 | 二进制上传 |
 | 省略该项 | multipart 文件字段 | MVP 默认（D2） |
 
@@ -287,7 +288,7 @@ app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
 
 `base64::engine::general_purpose::STANDARD` 流式编码（`Read` + `EncoderWriter`），不整体读入 JS；产物仅存在于内存请求体中，不落盘（PRD §3.3）。
 
-**触发条件**：仅当当前配置 `params_schema.image.type` 为 `string` 或 `string[]` 时才走 Base64 编码（`string[]` 时包装为单元素数组）；`multipart` 或未指定时跳过编码，直接以二进制文件字段发送压缩文件字节（§7.1）。**编码形态**由 `params_schema.image.encoding` 决定：`raw`（默认）输出纯 Base64；`data-url` 输出 `data:image/<格式>;base64,<数据>`（`image/base64.rs::encode_data_url`）。
+**触发条件**：仅当当前配置 `params_schema.image.type` 为 `string` 或 `string[]` 时才走 Base64 编码（`string[]` 时逐张编码并组装为数组）；`multipart` 或未指定时跳过编码，直接以二进制文件字段发送压缩文件字节（§7.1）。**编码形态**由 `params_schema.image.encoding` 决定：`raw`（默认）输出纯 Base64；`data-url` 输出 `data:image/<格式>;base64,<数据>`（`image/base64.rs::encode_data_url`）。
 
 ***
 
@@ -298,12 +299,12 @@ app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
 ```text
 1.  load settings.yaml → 当前 provider_file；无 → AppError::NoProvider
 2.  load providers/<file> → 校验四字段；无效 → AppError::ConfigInvalid
-3.  image::compress + cache（命中跳过）
-4.  体积检查（≤ 8MB）；按 params_schema.image.type 决定编码：string/string[] → base64（string[] 包装单元素数组），multipart/未指定 → 直接用压缩文件字节
+3.  image::compress + cache（命中跳过；多图逐张处理，重复内容去重到同一缓存文件）
+4.  体积检查（每张 ≤ 8MB）；按 params_schema.image.type 决定编码：string → base64 字符串，string[] → 逐张 base64 组装数组，multipart/未指定 → 直接用压缩文件字节（单图）
 5.  组装请求（§7，BodyStyle 由 params_schema.image.type 决定）：
       - system_prompt（settings，空则 DEFAULT_SYSTEM_PROMPT）
       - prompt = 用户提示词
-      - image = Base64 字符串（JSON 路线）或二进制文件字段（multipart 路线）
+      - image = Base64 字符串/数组（JSON 路线）或二进制文件字段（multipart 路线）
       - params = params_schema 默认值 ← 被用户覆盖值覆盖（仅接受 schema 内的 key，排除保留项 image，类型校验）
 6.  api::call() → 响应图片写 cache/results/<user-msg-id>.png
 7.  追加 user(Pending→Done) 与 assistant 消息，带 provider_name/provider_file/params 快照
@@ -311,7 +312,7 @@ app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
 
 **失败语义**：
 
-* 第 5 步 API 失败 → 仍写入 user 消息（`status: done`，输入不丢）与 assistant 消息 `status: failed, text: <脱敏错误摘要>`；前端对 failed 消息显示“重试”按钮，重试=以该 user 消息的 `image_ref/text/params` 重跑 5–7（复用压缩缓存）。
+* 第 5 步 API 失败 → 仍写入 user 消息（`status: done`，输入不丢）与 assistant 消息 `status: failed, text: <脱敏错误摘要>`；前端对 failed 消息显示“重试”按钮，重试=以该 user 消息的 `image_refs`（旧数据 `image_ref`）`/text/params` 重跑 5–7（复用压缩缓存）。
 * 第 1–4 步失败 → 不写消息，仅返回错误（输入仍留在输入框，PRD“不丢用户输入”）。
 * 错误信息统一经 `error.rs` 脱敏（§9）。
 
@@ -326,8 +327,8 @@ app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
 | `image.type` | BodyStyle | 图片承载 |
 | ------------ | --------- | -------- |
 | `string` | `application/json` | 字段 `image` = Base64 字符串 |
-| `string[]` | `application/json` | 字段 `image` = `["<base64>"]`（MVP 单图，单元素数组） |
-| `multipart` 或省略 | `multipart/form-data` | 文件字段 `image`，二进制压缩图 |
+| `string[]` | `application/json` | 字段 `image` = `["<base64>", …]`（多图逐张编码，保持输入顺序） |
+| `multipart` 或省略 | `multipart/form-data` | 文件字段 `image`，二进制压缩图（单图） |
 
 ```http
 POST <api> HTTP/1.1
@@ -354,12 +355,12 @@ JSON + Base64 路线（`image.type` 为 `string`/`string[]`）请求体：
 Content-Type: application/json
 {
   "prompt": "{system_prompt}\n\n{user_prompt}",
-  "image": "<base64>",          // string[] 时为 ["<base64>"]；encoding: data-url 时为 "data:image/<格式>;base64,<base64>"
+  "image": "<base64>",          // string[] 时为 ["<base64>", …]（多图）；encoding: data-url 时元素为 "data:image/<格式>;base64,<base64>"
   "<schema key>": <value>
 }
 ```
 
-> 说明：两种 BodyStyle 共享同一参数合并与响应解析逻辑（`api/types.rs` 的 `BodyStyle::Multipart | BodyStyle::Json`）；默认（未声明 `image`）走 multipart 二进制，更省带宽。四字段结构不变，传输格式完全由 `params_schema` 内的保留项声明。
+> 说明：两种 BodyStyle 共享同一参数合并与响应解析逻辑（`api/types.rs` 的 `BodyStyle::Multipart | BodyStyle::Json`）；默认（未声明 `image`）走 multipart 二进制，更省带宽。四字段结构不变，传输格式完全由 `params_schema` 内的保留项声明。**多张输入图仅 `image.type: string[]` 支持**（前端仅在该形态开放多选，后端对其他形态收到多图时报错拒绝）。
 
 **system_prompt 注入**：拼入 `prompt` 前缀（`{system_prompt}\n\n{user_prompt}`），因为 images/edits 类接口通常无独立 system 字段。
 
@@ -469,8 +470,8 @@ pub enum AppError {
 | `export_provider` | `file, dest` | — | |
 | `import_provider` | `src, overwrite?: bool, new_name?: string` | `ProviderInfo` | 冲突返回 NameConflict |
 | `list_messages` | — | `Message[]` | 启动加载；助手消息含 `result_refs`（全部生成结果，多图场景，§7.2） |
-| `send_message` | `{ image_path, prompt, provider_file, param_overrides }` | `{ user: Message, assistant: Message }` | §6 流水线；**API 失败时消息已落盘**（user=done，assistant=failed 脱敏摘要），命令返回脱敏错误，前端刷新后可重试；**阻塞工作（压缩 + API 调用）在 `spawn_blocking` 线程池执行**，不阻塞主线程（否则 WebView 卡死、鼠标转圈） |
-| `retry_message` | `message_id`（failed 的 assistant 消息 id） | `Message` | 以前序 user 消息的 image_ref/text/params 重跑；不新增消息，原地更新该 assistant 消息；同 `send_message` 走 `spawn_blocking` |
+| `send_message` | `{ image_paths, prompt, provider_file, param_overrides }` | `{ user: Message, assistant: Message }` | §6 流水线；`image_paths` 为图片绝对路径数组（多图仅 `image.type: string[]` 配置可用）；**API 失败时消息已落盘**（user=done，assistant=failed 脱敏摘要），命令返回脱敏错误，前端刷新后可重试；**阻塞工作（压缩 + API 调用）在 `spawn_blocking` 线程池执行**，不阻塞主线程（否则 WebView 卡死、鼠标转圈） |
+| `retry_message` | `message_id`（failed 的 assistant 消息 id） | `Message` | 以前序 user 消息的 image_refs（旧数据 image_ref）/text/params 重跑；不新增消息，原地更新该 assistant 消息；同 `send_message` 走 `spawn_blocking` |
 | `get_cache_stats` | — | `CacheStats` | 图片/结果缓存条数与字节数 |
 | `clear_image_cache` | — | `number` 清理文件数 | 顺带刷新缓存统计 |
 | `resolve_asset_path` | `reference` | `string` | 相对缓存引用 → 绝对路径（前端 convertFileSrc 加载缩略图）；URL 原样返回 |
@@ -514,9 +515,10 @@ src/
 | PRD 要求 | 实现 |
 | -------- | ---- |
 | 顶部当前配置 + 快速切换 | `settings.current_provider_file` 驱动下拉；切换调 `set_current_provider`，历史消息不动 |
-| 高级参数 Popover | 入口按钮是 `<header>` 的直接子节点、排在「当前配置」下拉之后、靠最右（ghost 图标按钮，`aria-label=高级参数`）；`ui/popover.tsx`（`@ui-sdk/solid/popover` 包装，`side=bottom` `align=end`）内渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填；声明 `options` 的参数用 `NativeSelect` 下拉展示与切换，选项描述随选项展示、`description` 以 title 提示展示）；参数值状态在 `pages/Chat.tsx`（`paramOverrides` 信号），发送时随 `send_message` 提交并清空；`params_schema` 无可用字段时不显示入口 |
+| 高级参数 Popover | 入口按钮位于 Composer「选择图片」按钮旁（ghost 图标按钮，`aria-label=高级参数`）；`ui/popover.tsx`（`@ui-sdk/solid/popover` 包装，`side=top` `align=start`）内渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填；声明 `options` 的参数用 `NativeSelect` 下拉展示与切换，选项描述随选项展示、`description` 以 title 提示展示）；参数值状态在 `pages/Chat.tsx`（`paramOverrides` 信号），发送时随 `send_message` 提交并清空；`params_schema` 无可用字段时不显示入口 |
+| 多图上传 | 当前配置 `params_schema.image.type` 为 `string[]` 时 Composer 开放多选/追加图片（`stores/composer.ts` 的 `draftImages` 路径数组），缩略图右上角**常驻**删除图标按钮可单张移除；其他传输形态保持单图（切换配置后草稿自动收敛为最新一张） |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
-| 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_ref 为选定图片绝对路径），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
+| 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_refs 为选定图片绝对路径列表，image_ref 取第一张），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
 | 右键菜单 | 前端 `contextmenu` 判定目标 → `show_context_menu` 弹 tauri::menu 原生菜单（光标处）；图片=保存/复制/添加到对话，选中文字=复制/剪切，输入框=粘贴（剪贴板空则禁用）；剪贴板与图片解码在 Rust，DOM 侧效果（插入/删除选区、“添加到对话”）经 `context_menu_action` 回 `lib/context-menu.ts` 执行 |
 | 接口调用中提示 | `MessageList` 在助手侧（左）渲染 solid-ui `Spinner` + “模型正在思考中…”，右侧附秒级计时“已用时 N 秒”；`sending`（新请求）与 `retryingId`（重试）均计时 |
 | 无配置禁用发送 | `providers` 列表为空或当前无效 → Composer 禁用 + “请先在设置页配置” |
@@ -531,6 +533,7 @@ src/
 ### 11.3 消息展示
 
 * 图片缩略图走 `convertFileSrc`（asset protocol）加载本地 `image_ref`/`result_ref`；`ref_cleared` 时显示占位“图片已清理”。
+* 用户消息的**多张输入图**（`image_refs`）逐张缩略图横排展示，全部可点开预览；旧数据无 `image_refs` 时回退单张 `image_ref`。
 * 助手消息的**多图**（`result_refs`，图层拆分/组图）按接口返回顺序逐张缩略图横排展示，全部可点开预览；旧数据无 `result_refs` 时回退单张 `result_ref`。
 * 点击缩略图用系统预览（`shell.open` 或前端 lightbox，MVP 取前者）。
 

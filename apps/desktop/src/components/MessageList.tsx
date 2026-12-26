@@ -80,8 +80,15 @@ function MessageItem(props: {
   onOpen: (url: string) => void;
 }): JSX.Element {
   const message = () => props.message;
-  const imageRef = () =>
-    message().role === 'user' ? (message().image_ref ?? null) : null;
+  /** 用户上传的全部输入图；旧数据无 image_refs 时回退单张 image_ref */
+  const imageRefs = (): string[] => {
+    const current = message();
+    if (current.role !== 'user') return [];
+    if (current.image_refs && current.image_refs.length > 0) {
+      return current.image_refs;
+    }
+    return current.image_ref ? [current.image_ref] : [];
+  };
   /** 全部生成结果（图层拆分/组图多图）；旧数据无 result_refs 时回退单张 result_ref */
   const resultRefs = (): string[] => {
     const current = message();
@@ -103,14 +110,18 @@ function MessageItem(props: {
               message().role === 'user' ? (
                 <Bubble align="end" variant="muted">
                   <BubbleContent class="whitespace-pre-wrap break-words">
-                    <Show when={imageRef()}>
-                      {(ref) => (
-                        <Thumb
-                          reference={ref()}
-                          alt="用户上传图片"
-                          onOpen={props.onOpen}
-                        />
-                      )}
+                    <Show when={imageRefs().length > 0}>
+                      <div class="flex flex-wrap items-start gap-2">
+                        <For each={imageRefs()}>
+                          {(reference) => (
+                            <Thumb
+                              reference={reference}
+                              alt="用户上传图片"
+                              onOpen={props.onOpen}
+                            />
+                          )}
+                        </For>
+                      </div>
                     </Show>
                     {text()}
                   </BubbleContent>

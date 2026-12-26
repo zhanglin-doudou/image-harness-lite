@@ -174,10 +174,11 @@ pub fn list_messages(app: AppHandle) -> AppResult<Vec<Message>> {
 ///
 /// 图片压缩 + API 调用是阻塞操作，放 blocking 线程池执行：
 /// 同步命令默认跑在主线程的 invoke 处理里，会卡死 WebView（鼠标转圈、输入不刷新）。
+/// `image_paths` 为图片绝对路径数组（多图仅 `params_schema.image.type: string[]` 配置可用）。
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
-    image_path: String,
+    image_paths: Vec<String>,
     prompt: String,
     provider_file: String,
     param_overrides: serde_json::Value,
@@ -185,7 +186,7 @@ pub async fn send_message(
     tauri::async_runtime::spawn_blocking(move || {
         let store = conversation_store(&app)?;
         let input = pipeline::SendInput {
-            image_path: PathBuf::from(image_path),
+            image_paths: image_paths.into_iter().map(PathBuf::from).collect(),
             prompt,
             provider_file,
             param_overrides,

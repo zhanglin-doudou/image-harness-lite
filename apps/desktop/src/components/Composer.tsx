@@ -1,10 +1,16 @@
-import { createSignal } from "solid-js";
-import { Show, type JSX } from "@solidjs/web";
+import { createEffect, createSignal } from "solid-js";
+import { For, Show, type JSX } from "@solidjs/web";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "~/components/ui/button";
 import { allowAssetFile } from "~/lib/assets";
-import { draftImage, setDraftImage } from "~/stores/composer";
+import {
+  addDraftImages,
+  clearDraftImages,
+  draftImages,
+  removeDraftImage,
+  setDraftImages,
+} from "~/stores/composer";
 import {
   InputGroup,
   InputGroupAddon,
@@ -17,10 +23,12 @@ interface Props {
   disabled?: boolean;
   sending?: boolean;
   progress?: string | null;
+  /** 当前配置 `params_schema.image.type` 为 `string[]`（Base64 数组）时开放多选 */
+  multiImage?: boolean;
   /** 高级参数入口（Popover），由页面提供、渲染在「选择图片」旁边 */
   paramsSlot?: JSX.Element;
   onSend: (input: {
-    imagePath: string;
+    imagePaths: string[];
     prompt: string;
   }) => void;
 }
@@ -34,55 +42,100 @@ const PROGRESS_LABELS: Record<string, string> = {
 export default function Composer(props: Props): JSX.Element {
   const [prompt, setPrompt] = createSignal("");
 
-  const pickImage = async (): Promise<void> => {
+  const pickImages = async (): Promise<void> => {
     const picked = await open({
-      multiple: false,
+      multiple: Boolean(props.multiImage),
       filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
     });
-    if (typeof picked === "string") {
-      // 放行给 asset protocol，预览与消息缩略图才能加载
-      await allowAssetFile(picked);
-      setDraftImage(picked);
+    const paths = typeof picked === "string" ? [picked] : (picked ?? []);
+    if (paths.length === 0) return;
+    // 放行给 asset protocol，预览与消息缩略图才能加载
+    await Promise.all(paths.map((path) => allowAssetFile(path)));
+    if (props.multiImage) {
+      addDraftImages(paths);
+    } else {
+      setDraftImages(paths.slice(-1));
     }
   };
+
+  // 切换到单图传输形态（string/multipart）时草稿收敛为最新一张
+  createEffect(
+    () => ({ multi: Boolean(props.multiImage), images: draftImages() }),
+    ({ multi, images }) => {
+      if (!multi && images.length > 1) {
+        setDraftImages((current) => current.slice(-1));
+      }
+    },
+  );
 
   const canSend = () =>
     !props.disabled &&
     !props.sending &&
-    draftImage() != null &&
+    draftImages().length > 0 &&
     prompt().trim().length > 0;
 
   const send = (): void => {
-    const image = draftImage();
-    if (!canSend() || image == null) return;
+    const images = draftImages();
+    if (!canSend() || images.length === 0) return;
     props.onSend({
-      imagePath: image,
+      imagePaths: images,
       prompt: prompt().trim(),
     });
     setPrompt("");
-    setDraftImage(null);
+    clearDraftImages();
   };
 
   return (
     <div class="flex flex-col gap-2 border-t border-border bg-background p-4">
-      <Show when={draftImage()}>
-        {(path) => (
-          <div class="flex items-center gap-3">
-            <img
-              class="size-16 rounded-lg border border-border object-cover"
-              src={convertFileSrc(path())}
-              data-asset-ref={path()}
-              alt="待发送图片"
-            />
+      <Show when={draftImages().length > 0}>
+        <div class="flex flex-wrap items-center gap-2">
+          <For each={draftImages()}>
+            {(path) => (
+              <div class="relative">
+                <img
+                  class="size-16 rounded-lg border border-border object-cover"
+                  src={convertFileSrc(path)}
+                  data-asset-ref={path}
+                  alt="待发送图片"
+                />
+                <button
+                  type="button"
+                  aria-label="移除图片"
+                  title="移除图片"
+                  class="absolute -right-1.5 -top-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm hover:text-destructive"
+                  onClick={() => removeDraftImage(path)}
+                >
+                  {/* Inline SVG icon from Lucide (https://lucide.dev), ISC License */}
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                    data-slot="icon"
+                  >
+                    <path d="M18 6 6 18" />
+                    <path d="m6 6 12 12" />
+                  </svg>
+                </button>
+              </div>
+            )}
+          </For>
+          <Show when={draftImages().length > 1}>
             <Button
+              type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setDraftImage(null)}
+              onClick={() => clearDraftImages()}
             >
               清空图片
             </Button>
-          </div>
-        )}
+          </Show>
+        </div>
       </Show>
 
       <form
@@ -115,8 +168,8 @@ export default function Composer(props: Props): JSX.Element {
                 variant="outline"
                 size="sm"
                 disabled={props.disabled || props.sending}
-                class="text-sky-600 hover:text-sky-600 hover:border-sky-600"
-                onClick={() => void pickImage()}
+                class="hover:text-sky-600 hover:border-sky-600"
+                onClick={() => void pickImages()}
               >
                 选择图片
               </Button>

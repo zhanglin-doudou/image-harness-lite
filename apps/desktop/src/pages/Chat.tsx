@@ -55,7 +55,7 @@ export default function Chat(props: {
   const hasParams = () => Object.keys(paramSchema()).length > 0;
 
   const onSend = async (input: {
-    imagePath: string;
+    imagePaths: string[];
     prompt: string;
   }): Promise<void> => {
     const file = currentProviderFile();
@@ -200,6 +200,7 @@ export default function Chat(props: {
         disabled={!currentProviderFile() || settingsLoading()}
         sending={sending()}
         progress={sendProgress()}
+        multiImage={currentConfig()?.params_schema.image?.type === 'string[]'}
         paramsSlot={paramsSlot}
         onSend={(input) => void onSend(input)}
       />

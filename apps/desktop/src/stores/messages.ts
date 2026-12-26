@@ -28,7 +28,8 @@ export async function initProgressListener(): Promise<void> {
 }
 
 export interface SendInput {
-  imagePath: string;
+  /** 输入图片绝对路径数组；多图仅 `params_schema.image.type: string[]` 配置可用 */
+  imagePaths: string[];
   prompt: string;
   providerFile: string;
   /** 发送时配置名快照，用于乐观上屏消息的 footer */
@@ -51,7 +52,8 @@ export async function sendMessage(input: SendInput): Promise<void> {
       id: `pending-${Date.now()}`,
       role: "user",
       text: input.prompt,
-      image_ref: input.imagePath,
+      image_ref: input.imagePaths[0] ?? null,
+      image_refs: input.imagePaths,
       result_ref: null,
       result_refs: [],
       provider_name: input.providerName ?? null,
@@ -68,7 +70,7 @@ export async function sendMessage(input: SendInput): Promise<void> {
   await initProgressListener();
   try {
     await cmd("send_message", {
-      imagePath: input.imagePath,
+      imagePaths: input.imagePaths,
       prompt: input.prompt,
       providerFile: input.providerFile,
       paramOverrides: input.paramOverrides ?? {},

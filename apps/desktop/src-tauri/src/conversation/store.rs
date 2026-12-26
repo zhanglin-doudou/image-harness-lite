@@ -121,6 +121,7 @@ mod tests {
             role: Role::User,
             text: "t".to_string(),
             image_ref: Some("images/a.png".to_string()),
+            image_refs: Vec::new(),
             result_ref: None,
             result_refs: Vec::new(),
             provider_name: Some("P".to_string()),

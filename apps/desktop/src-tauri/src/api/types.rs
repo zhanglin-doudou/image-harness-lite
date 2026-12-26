@@ -131,12 +131,18 @@ pub fn flatten_params(params: &Value) -> Vec<(String, String)> {
 }
 
 /// JSON 请求体（`image.type` = string/string[]）；`prompt` 已注入 system_prompt
+/// JSON 请求体（dev-design §7.1）：`image` 承载形态由 `array` 决定——
+/// `string[]` 形态（`array=true`）为 Base64 字符串数组（多图逐张入数组）；
+/// `string` 形态仅接受单张，多图直接报错
 pub fn build_json_body(
     prompt: &str,
-    image_b64: &str,
+    images_b64: &[String],
     array: bool,
     params: &Value,
 ) -> Result<String, String> {
+    if images_b64.is_empty() {
+        return Err("至少需要一张图片".to_string());
+    }
     let mut body = match params {
         Value::Object(map) => map.clone(),
         _ => serde_json::Map::new(),
@@ -145,9 +151,11 @@ pub fn build_json_body(
     body.insert(
         IMAGE_FIELD.to_string(),
         if array {
-            json!([image_b64])
+            json!(images_b64)
+        } else if images_b64.len() == 1 {
+            json!(images_b64[0])
         } else {
-            json!(image_b64)
+            return Err("当前配置的 image 为单字符串形态，不支持多张图片".to_string());
         },
     );
     serde_json::to_string(&Value::Object(body)).map_err(|e| e.to_string())
@@ -262,15 +270,42 @@ mod tests {
 
     #[test]
     fn json请求体_按array形态包装image() {
-        let body = build_json_body("p", "AAA", false, &json!({"model": "m"})).unwrap();
+        let body =
+            build_json_body("p", &["AAA".to_string()], false, &json!({"model": "m"})).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["prompt"], "p");
         assert_eq!(value["image"], "AAA");
         assert_eq!(value["model"], "m");
 
-        let body = build_json_body("p", "AAA", true, &json!({})).unwrap();
+        let body = build_json_body("p", &["AAA".to_string()], true, &json!({})).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["image"], json!(["AAA"]));
+    }
+
+    #[test]
+    fn json请求体_array形态多图逐张入数组() {
+        let body = build_json_body(
+            "p",
+            &["AAA".to_string(), "BBB".to_string(), "CCC".to_string()],
+            true,
+            &json!({}),
+        )
+        .unwrap();
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["image"], json!(["AAA", "BBB", "CCC"]));
+    }
+
+    #[test]
+    fn json请求体_单字符串形态拒绝多图与空图() {
+        assert!(build_json_body("p", &[], true, &json!({})).is_err());
+        let err = build_json_body(
+            "p",
+            &["AAA".to_string(), "BBB".to_string()],
+            false,
+            &json!({}),
+        )
+        .unwrap_err();
+        assert!(err.contains("不支持多张图片"));
     }
 
     #[test]

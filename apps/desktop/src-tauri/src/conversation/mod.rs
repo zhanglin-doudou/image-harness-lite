@@ -33,6 +33,9 @@ pub struct Message {
     pub text: String,
     #[serde(default)]
     pub image_ref: Option<String>,
+    /// 用户上传的全部图片（多图场景，dev-design §7.1）；旧数据为空时前端回退 image_ref
+    #[serde(default)]
+    pub image_refs: Vec<String>,
     #[serde(default)]
     pub result_ref: Option<String>,
     /// 全部生成结果（图层拆分/组图多图，dev-design §7.2）；旧数据为空时前端回退 result_ref
@@ -66,6 +69,16 @@ pub fn mark_refs_cleared(messages: &mut [Message]) -> u64 {
         let mut touched = false;
         if message.image_ref.as_deref().is_some_and(is_cache_ref) {
             message.image_ref = None;
+            touched = true;
+        }
+        let kept_images = message
+            .image_refs
+            .iter()
+            .filter(|reference| !is_cache_ref(reference))
+            .cloned()
+            .collect::<Vec<_>>();
+        if kept_images.len() != message.image_refs.len() {
+            message.image_refs = kept_images;
             touched = true;
         }
         if message.result_ref.as_deref().is_some_and(is_cache_ref) {
@@ -105,6 +118,7 @@ mod tests {
             role: Role::User,
             text: "t".to_string(),
             image_ref: image_ref.map(str::to_string),
+            image_refs: image_ref.iter().map(|r| r.to_string()).collect(),
             result_ref: result_ref.map(str::to_string),
             result_refs: Vec::new(),
             provider_name: None,
@@ -127,6 +141,7 @@ mod tests {
         assert_eq!(changed, 1);
         assert!(messages[0].ref_cleared);
         assert!(messages[0].image_ref.is_none());
+        assert!(messages[0].image_refs.is_empty());
         assert!(messages[0].result_ref.is_none());
         // 远程 URL 不受影响，不标记
         assert!(!messages[1].ref_cleared);
@@ -139,6 +154,10 @@ mod tests {
     #[test]
     fn mark_多图引用逐条清理() {
         let mut message = message(None, Some("results/a-1.png"));
+        message.image_refs = vec![
+            "images/a.png".to_string(),
+            "https://cdn.example.com/keep-input.png".to_string(),
+        ];
         message.result_refs = vec![
             "results/a-1.png".to_string(),
             "results/a-2.png".to_string(),
@@ -153,6 +172,11 @@ mod tests {
             message.result_refs,
             vec!["https://cdn.example.com/keep.png".to_string()],
             "本地缓存引用逐条移除，远程 URL 保留"
+        );
+        assert_eq!(
+            message.image_refs,
+            vec!["https://cdn.example.com/keep-input.png".to_string()],
+            "输入图的本地缓存引用同样逐条清理"
         );
     }
 
