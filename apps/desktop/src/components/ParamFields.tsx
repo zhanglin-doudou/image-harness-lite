@@ -2,7 +2,11 @@ import { For, Show, type JSX } from "@solidjs/web";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
-import type { ParamSchemaEntry } from "~/lib/ipc";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "~/components/ui/native-select";
+import { normalizeOptions, type ParamSchemaEntry } from "~/lib/ipc";
 import { commitValue } from "~/lib/text-input";
 
 interface Props {
@@ -17,6 +21,7 @@ const SUPPORTED_TYPES = ["string", "number", "integer", "boolean"];
 /**
  * 高级参数区（dev-design §3.2.1）：按当前配置的 params_schema 渲染；
  * 保留项 `image` 不参与（决定传输格式，见 §7.1）。
+ * 声明了 `options` 的参数用下拉框展示与切换（选项描述随选项展示）。
  */
 export default function ParamFields(props: Props): JSX.Element {
   const entries = () =>
@@ -52,32 +57,76 @@ export default function ParamFields(props: Props): JSX.Element {
     >
       {([key, entry]) => (
         <div class="flex items-center gap-3">
-          <Label class="w-32 shrink-0 truncate text-xs text-muted-foreground">
+          <Label
+            class="w-48 shrink-0 truncate text-xs text-muted-foreground"
+            title={entry.description}
+          >
             {key}
           </Label>
           <Show
-            when={entry.type === "boolean"}
+            when={normalizeOptions(entry).length > 0}
             fallback={
-              <Input
-                type={entry.type === "number" || entry.type === "integer" ? "number" : "text"}
-                disabled={props.disabled}
-                placeholder={
-                  entry.default != null
-                    ? `默认：${String(entry.default)}`
-                    : "无默认值"
+              <Show
+                when={entry.type === "boolean"}
+                fallback={
+                  <Input
+                    type={
+                      entry.type === "number" || entry.type === "integer"
+                        ? "number"
+                        : "text"
+                    }
+                    disabled={props.disabled}
+                    placeholder={
+                      entry.default != null
+                        ? `默认：${String(entry.default)}`
+                        : "无默认值"
+                    }
+                    value={
+                      props.value[key] != null ? String(props.value[key]) : ""
+                    }
+                    onValueChange={commitValue((value) =>
+                      setValue(key, entry.type, value),
+                    )}
+                  />
                 }
-                value={props.value[key] != null ? String(props.value[key]) : ""}
-                onValueChange={commitValue((value) =>
-                  setValue(key, entry.type, value),
-                )}
-              />
+              >
+                <Checkbox
+                  disabled={props.disabled}
+                  checked={props.value[key] === true}
+                  onCheckedChange={(next) =>
+                    setValue(key, entry.type, next === true)
+                  }
+                />
+              </Show>
             }
           >
-            <Checkbox
+            {/* options 下拉框：选“默认”即清除覆盖值（dev-design §3.2） */}
+            <NativeSelect
+              class="flex-1"
               disabled={props.disabled}
-              checked={props.value[key] === true}
-              onCheckedChange={(next) => setValue(key, entry.type, next === true)}
-            />
+              value={props.value[key] != null ? String(props.value[key]) : ""}
+              onChange={(event) =>
+                setValue(key, entry.type, event.currentTarget.value)
+              }
+            >
+              <NativeSelectOption value="">
+                {entry.default != null
+                  ? `默认：${String(entry.default)}`
+                  : "默认（不覆盖）"}
+              </NativeSelectOption>
+              <For each={normalizeOptions(entry)}>
+                {(option) => (
+                  <NativeSelectOption
+                    value={String(option.value)}
+                    title={option.description}
+                  >
+                    {option.description
+                      ? `${String(option.value)}（${option.description}）`
+                      : String(option.value)}
+                  </NativeSelectOption>
+                )}
+              </For>
+            </NativeSelect>
           </Show>
         </div>
       )}

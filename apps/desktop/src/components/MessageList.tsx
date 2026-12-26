@@ -82,8 +82,15 @@ function MessageItem(props: {
   const message = () => props.message;
   const imageRef = () =>
     message().role === 'user' ? (message().image_ref ?? null) : null;
-  const resultRef = () =>
-    message().role === 'assistant' ? (message().result_ref ?? null) : null;
+  /** 全部生成结果（图层拆分/组图多图）；旧数据无 result_refs 时回退单张 result_ref */
+  const resultRefs = (): string[] => {
+    const current = message();
+    if (current.role !== 'assistant') return [];
+    if (current.result_refs && current.result_refs.length > 0) {
+      return current.result_refs;
+    }
+    return current.result_ref ? [current.result_ref] : [];
+  };
   const failed = message().status === 'failed';
   return (
     <MessageScrollerItem>
@@ -117,7 +124,7 @@ function MessageItem(props: {
           </Show>
 
           <Show
-            when={resultRef()}
+            when={resultRefs().length > 0}
             fallback={
               <Show
                 when={
@@ -130,9 +137,17 @@ function MessageItem(props: {
               </Show>
             }
           >
-            {(ref) => (
-              <Thumb reference={ref()} alt="生成结果" onOpen={props.onOpen} />
-            )}
+            <div class="flex flex-wrap items-start gap-2">
+              <For each={resultRefs()}>
+                {(reference) => (
+                  <Thumb
+                    reference={reference}
+                    alt="生成结果"
+                    onOpen={props.onOpen}
+                  />
+                )}
+              </For>
+            </div>
           </Show>
 
           <Show when={failed}>

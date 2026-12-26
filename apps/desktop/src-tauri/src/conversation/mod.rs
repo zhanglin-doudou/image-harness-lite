@@ -35,6 +35,9 @@ pub struct Message {
     pub image_ref: Option<String>,
     #[serde(default)]
     pub result_ref: Option<String>,
+    /// 全部生成结果（图层拆分/组图多图，dev-design §7.2）；旧数据为空时前端回退 result_ref
+    #[serde(default)]
+    pub result_refs: Vec<String>,
     #[serde(default)]
     pub provider_name: Option<String>,
     #[serde(default)]
@@ -56,7 +59,7 @@ pub fn now_ts() -> i64 {
 }
 
 /// 清理图片缓存后，将指向本地缓存文件的引用置空并标记 `ref_cleared`（dev-design §8.3）。
-/// 远程 URL 引用（result_ref 为 http(s) URL）不受影响。返回被改动的消息数。
+/// 远程 URL 引用（result_ref/result_refs 为 http(s) URL）不受影响。返回被改动的消息数。
 pub fn mark_refs_cleared(messages: &mut [Message]) -> u64 {
     let mut changed = 0u64;
     for message in messages {
@@ -67,6 +70,16 @@ pub fn mark_refs_cleared(messages: &mut [Message]) -> u64 {
         }
         if message.result_ref.as_deref().is_some_and(is_cache_ref) {
             message.result_ref = None;
+            touched = true;
+        }
+        let kept = message
+            .result_refs
+            .iter()
+            .filter(|reference| !is_cache_ref(reference))
+            .cloned()
+            .collect::<Vec<_>>();
+        if kept.len() != message.result_refs.len() {
+            message.result_refs = kept;
             touched = true;
         }
         if touched {
@@ -93,6 +106,7 @@ mod tests {
             text: "t".to_string(),
             image_ref: image_ref.map(str::to_string),
             result_ref: result_ref.map(str::to_string),
+            result_refs: Vec::new(),
             provider_name: None,
             provider_file: None,
             params: None,
@@ -119,6 +133,26 @@ mod tests {
         assert_eq!(
             messages[1].result_ref.as_deref(),
             Some("https://cdn.example.com/x.png")
+        );
+    }
+
+    #[test]
+    fn mark_多图引用逐条清理() {
+        let mut message = message(None, Some("results/a-1.png"));
+        message.result_refs = vec![
+            "results/a-1.png".to_string(),
+            "results/a-2.png".to_string(),
+            "https://cdn.example.com/keep.png".to_string(),
+        ];
+        let changed = mark_refs_cleared(std::slice::from_mut(&mut message));
+
+        assert_eq!(changed, 1);
+        assert!(message.ref_cleared);
+        assert!(message.result_ref.is_none());
+        assert_eq!(
+            message.result_refs,
+            vec!["https://cdn.example.com/keep.png".to_string()],
+            "本地缓存引用逐条移除，远程 URL 保留"
         );
     }
 

@@ -122,6 +122,7 @@ mod tests {
             text: "t".to_string(),
             image_ref: Some("images/a.png".to_string()),
             result_ref: None,
+            result_refs: Vec::new(),
             provider_name: Some("P".to_string()),
             provider_file: Some("p.yaml".to_string()),
             params: Some(serde_json::json!({"model": "m"})),

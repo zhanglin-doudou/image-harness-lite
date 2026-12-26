@@ -4,7 +4,7 @@
 #   https://ark.volcengine.com/ark/region:cn-beijing/docs/image-generation-api
 # 接口：POST https://ark.cn-beijing.volces.com/api/plan/v3/images/generations
 # 鉴权：Authorization: Bearer <ARK_API_KEY>（API Key 管理页获取）
-# 响应：{ data: [ { url | b64_json, size, output_format, background } ], usage }，应用解析 data[0]
+# 响应：{ data: [ { url | b64_json, ... } ], usage }；data[] 全量解析（图层拆分/组图返回多张）
 #
 # 预置只含 name/api/params_schema 三项（无 api_key），不是 providers/*.yaml；
 # “从预置新增”时用户填写 api_key 后走标准保存流程。
@@ -26,42 +26,104 @@ params_schema:
   # 其他可选：doubao-seedream-5-0-pro-260628、doubao-seedream-5-0-flash-260915、doubao-seedream-4-0-260415
   model:
     type: string
+    description: "Model ID 或 Endpoint ID"
     default: "doubao-seedream-5-5-261028"
 
   # size（string）：分辨率档位 1K/1.5K/2K（推荐，宽高比由提示词描述），或「宽x高」像素值
   # 像素值需满足总像素 [1280x720, 2880x2880]、宽高比 [1/16, 16]（Seedream-5.5 图片生成场景）
+  # 档位之外还接受像素值，故不用 options 收窄取值，仅给描述提示
   size:
     type: string
+    description: "分辨率档位 1K / 1.5K / 2K，或「宽x高」像素值（如 2048x2048）"
     default: "2K"
 
   # output_format（string）：png / jpeg。默认随模型（Seedream-5.5 为 png，5.0 为 jpeg）；
-  # 预置固定 png，与应用结果落盘扩展名一致
+  # 预置固定 png，与应用结果落盘扩展名一致。图层拆分场景仅控制底图，图层始终为 png
   output_format:
     type: string
+    description: "输出图片格式（图层拆分场景仅控制底图，图层始终为 png）"
+    options:
+      - value: "png"
+        description: "PNG（无损，支持透明通道）"
+      - value: "jpeg"
+        description: "JPEG（体积更小，不支持透明通道）"
     default: "png"
 
   # response_format（string）：url / b64_json（文档默认 url，链接 24 小时内有效）
   # 预置默认 b64_json：结果直接落盘，不受下载链路与链接有效期影响；可改回 url
   response_format:
     type: string
+    description: "生成图片的返回格式"
+    options:
+      - value: "b64_json"
+        description: "Base64 编码直接返回（推荐，落盘不受链接有效期影响）"
+      - value: "url"
+        description: "图片下载链接（生成后 24 小时内有效，请及时保存）"
     default: "b64_json"
 
   # watermark（boolean）：true 时在右下角添加「AI 生成」水印标识
   watermark:
     type: boolean
+    description: "是否添加「AI 生成」水印标识"
     default: true
 
   # background（string）：auto / transparent / opaque（透明通道模式）
-  # 仅 Seedream-5.5/5.0 支持且取值范围随模型不同，故不设默认值，按需在高级参数中填写
+  # 仅 Seedream-5.5/5.0 支持且取值范围随模型不同，故不设默认值，按需在高级参数中选择
   background:
     type: string
+    description: "透明通道模式（仅 Seedream-5.5/5.0 支持，取值范围随模型不同）"
+    options:
+      - value: "auto"
+        description: "自动判断是否需要透明背景"
+      - value: "transparent"
+        description: "输出带透明通道的图片"
+      - value: "opaque"
+        description: "输出不透明图片"
 
   # safety_identifier（string）：终端用户唯一标识（≤64 英文字符），用于平台合规检测
   safety_identifier:
     type: string
+    description: "终端用户唯一标识（≤64 英文字符），用于平台合规检测"
 
-# 未纳入的文档参数（超出 params_schema 表达能力或与应用语义冲突，见 dev-design §4.7）：
-#   - optimize_prompt_options / layer_decomposition_options / sequential_image_generation_options：对象类型，
-#     params_schema 仅支持 string/number/integer/boolean 标量（dev-design §3.2）
-#   - stream（流式响应）、sequential_image_generation（组图）、layer_decomposition（图层拆分）：
-#     应用按「单图 + 一次性响应」解析 data[0]，与这些模式冲突
+  # ---------- 图层拆分（Seedream-5.5/5.0-pro/5.0-flash） ----------
+  # layer_decomposition（boolean）：图层拆分开关。true 时把单张输入图拆解为 1 张底图
+  # + 多个可独立编辑的带透明通道 PNG 图层，响应 data 中逐张返回（应用全量展示）。
+  # 注意：仅支持输入单张图（传多张报错）；任一图层失败则整体请求报错。
+  layer_decomposition:
+    type: boolean
+    description: "开启后把输入图拆分为 1 张底图和多个可独立编辑的 PNG 图层（仅支持单张输入图）"
+    default: false
+
+  # layer_decomposition_options（对象）：图层拆分配置，仅当 layer_decomposition 为 true 时生效。
+  # 对象参数用点号嵌套键表达（dev-design §3.2），展开为
+  # {"layer_decomposition_options": {"max_images": …, "text_recognition": …}}。
+  # 不设默认值：未选择时不发送，由接口按默认（max_images=30、text_recognition=false）处理。
+
+  # max_images（integer）：最大输出图片数（含底图），取值 [2, 100]，文档默认 30。
+  # 每次按该值预扣 IPM（不足会释放）；值越大拆分通常越细。Seedream-5.5 最多 1 底图 + 99 图层
+  layer_decomposition_options.max_images:
+    type: integer
+    description: "最大输出图片数（含底图），取值 [2, 100]，越大拆分越细（仅图层拆分时生效）"
+    options:
+      - value: 3
+        description: "少量图层（联调/预览推荐）"
+      - value: 10
+        description: "中等拆分粒度"
+      - value: 30
+        description: "文档默认值"
+      - value: 50
+        description: "较细拆分"
+      - value: 100
+        description: "最大拆分粒度"
+
+  # text_recognition（boolean）：富文本 OCR 返回开关。true 时对规整文字图层
+  # 额外返回 data[].text_recognition（文本内容与加粗/斜体等样式），仅 Seedream-5.5
+  layer_decomposition_options.text_recognition:
+    type: boolean
+    description: "对规整文字图层额外返回富文本 OCR 结果（仅 Seedream-5.5 图层拆分时生效）"
+
+# 未纳入的文档参数（见 dev-design §4.7）：
+#   - optimize_prompt_options / sequential_image_generation_options：对象类型且子字段超出本应用需求
+#   - stream（流式响应）：与应用「一次性响应」解析语义冲突
+# 说明：layer_decomposition（图层拆分）与 sequential_image_generation（组图）返回多张图片，
+#       响应 data[] 全量解析并展示（dev-design §7.2/§11.3）；预置仅纳入图层拆分相关参数

@@ -27,6 +27,7 @@ mod tests {
             text: "t".to_string(),
             image_ref: None,
             result_ref: None,
+            result_refs: Vec::new(),
             provider_name: None,
             provider_file: None,
             params: None,

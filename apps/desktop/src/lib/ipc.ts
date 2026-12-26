@@ -2,11 +2,28 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** 与 docs/dev-design-v2.md §3 数据模型对齐的前端类型 */
 
+/** params_schema 的 options 选项（dev-design §3.2）：值 + 可选描述 */
+export interface ParamOption {
+  value: string | number | boolean;
+  description?: string;
+}
+
 export interface ParamSchemaEntry {
   type: string;
   default?: unknown;
+  /** 参数描述（界面提示） */
+  description?: string;
+  /** 可选值枚举：声明后「高级参数」用下拉框展示与切换 */
+  options?: Array<ParamOption | string | number | boolean>;
   /** 保留项 image 的 Base64 包装形态：raw | data-url（dev-design §3.2） */
   encoding?: string;
+}
+
+/** options 项归一化：纯标量项等价于 { value }（dev-design §3.2） */
+export function normalizeOptions(entry: ParamSchemaEntry): ParamOption[] {
+  return (entry.options ?? []).map((option) =>
+    typeof option === "object" && option !== null ? option : { value: option },
+  );
 }
 
 /** 内置预置模板（dev-design §4.7）：不含 api_key */
@@ -42,6 +59,8 @@ export interface Message {
   text: string;
   image_ref?: string | null;
   result_ref?: string | null;
+  /** 全部生成结果（图层拆分/组图多图）；旧数据为空时回退 result_ref */
+  result_refs?: string[] | null;
   provider_name?: string | null;
   provider_file?: string | null;
   params?: Record<string, unknown> | null;

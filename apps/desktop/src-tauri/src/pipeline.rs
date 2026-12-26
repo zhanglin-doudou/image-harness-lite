@@ -84,6 +84,7 @@ pub fn send_message(
         text: input.prompt.clone(),
         image_ref: Some(cache_relative(&compressed.path, cache_root)),
         result_ref: None,
+        result_refs: Vec::new(),
         provider_name: Some(provider.name.clone()),
         provider_file: Some(provider_file.clone()),
         params: Some(params.clone()),
@@ -99,13 +100,14 @@ pub fn send_message(
     let assistant = match response {
         Ok(response) => {
             progress(PHASE_SAVING);
-            let result_ref = save_result(cache_root, &user.id, &response)?;
+            let result_refs = save_result(cache_root, &user.id, &response)?;
             Message {
                 id: Uuid::new_v4().to_string(),
                 role: Role::Assistant,
                 text: String::new(),
                 image_ref: None,
-                result_ref: Some(result_ref),
+                result_ref: result_refs.first().cloned(),
+                result_refs,
                 provider_name: Some(provider.name.clone()),
                 provider_file: Some(provider_file),
                 params: Some(params),
@@ -122,6 +124,7 @@ pub fn send_message(
                 text: error.to_string(),
                 image_ref: None,
                 result_ref: None,
+                result_refs: Vec::new(),
                 provider_name: Some(provider.name.clone()),
                 provider_file: Some(provider_file),
                 params: Some(params),
@@ -200,10 +203,11 @@ pub fn retry_message(
     match response {
         Ok(response) => {
             progress(PHASE_SAVING);
-            let result_ref = save_result(cache_root, &user.id, &response)?;
+            let result_refs = save_result(cache_root, &user.id, &response)?;
             let updated = &mut messages[index];
             updated.text = String::new();
-            updated.result_ref = Some(result_ref);
+            updated.result_ref = result_refs.first().cloned();
+            updated.result_refs = result_refs;
             updated.status = Status::Done;
             updated.created_at = now;
             let updated = updated.clone();
@@ -215,6 +219,7 @@ pub fn retry_message(
             let updated = &mut messages[index];
             updated.text = error.to_string();
             updated.result_ref = None;
+            updated.result_refs.clear();
             updated.status = Status::Failed;
             updated.created_at = now;
             trim::trim(&mut messages, now);
@@ -239,37 +244,46 @@ fn build_prompt(settings: &AppSettings, user_prompt: &str) -> String {
     format!("{system_prompt}\n\n{user_prompt}")
 }
 
-/// 结果落盘：b64_json 解码 / url 下载；下载失败保留远程 URL（dev-design §7.2）
+/// 结果落盘（dev-design §7.2）：逐张解码 b64_json / 下载 url，写
+/// `cache/results/<user_id>-<n>.png`（n 从 1 起，多图/图层逐张落盘）；
+/// 下载失败的条目保留远程 URL 供前端直显。返回全部引用（保持接口返回顺序）。
 fn save_result(
     cache_root: &Path,
     user_message_id: &str,
     response: &api::ApiResponse,
-) -> AppResult<String> {
+) -> AppResult<Vec<String>> {
+    if response.images.is_empty() {
+        return Err(AppError::ApiUnexpectedResponse(
+            "响应中没有图片数据".to_string(),
+        ));
+    }
+
     let results_dir = cache_root.join(crate::cache::RESULTS_DIR);
     std::fs::create_dir_all(&results_dir)
         .map_err(|e| AppError::Image(format!("创建结果目录失败：{e}")))?;
-    let file_name = format!("{user_message_id}.png");
-    let dest = results_dir.join(&file_name);
-    let relative = format!("{}/{}", crate::cache::RESULTS_DIR, file_name);
 
-    if let Some(b64) = &response.b64_json {
-        use ::base64::{engine::general_purpose::STANDARD, Engine};
-        let bytes = STANDARD
-            .decode(b64)
-            .map_err(|e| AppError::ApiUnexpectedResponse(format!("结果图片解码失败：{e}")))?;
-        std::fs::write(&dest, bytes)
-            .map_err(|e| AppError::Image(format!("写入结果图片失败：{e}")))?;
-        return Ok(relative);
+    let mut refs = Vec::new();
+    for (index, image) in response.images.iter().enumerate() {
+        let file_name = format!("{user_message_id}-{}.png", index + 1);
+        let dest = results_dir.join(&file_name);
+        let relative = format!("{}/{}", crate::cache::RESULTS_DIR, file_name);
+
+        if let Some(b64) = &image.b64_json {
+            use ::base64::{engine::general_purpose::STANDARD, Engine};
+            let bytes = STANDARD
+                .decode(b64)
+                .map_err(|e| AppError::ApiUnexpectedResponse(format!("结果图片解码失败：{e}")))?;
+            std::fs::write(&dest, bytes)
+                .map_err(|e| AppError::Image(format!("写入结果图片失败：{e}")))?;
+            refs.push(relative);
+        } else if let Some(url) = &image.url {
+            refs.push(match api::download(url, &dest) {
+                Ok(()) => relative,
+                Err(_) => url.clone(),
+            });
+        }
     }
-    if let Some(url) = &response.url {
-        return match api::download(url, &dest) {
-            Ok(()) => Ok(relative),
-            Err(_) => Ok(url.clone()),
-        };
-    }
-    Err(AppError::ApiUnexpectedResponse(
-        "响应中没有图片数据".to_string(),
-    ))
+    Ok(refs)
 }
 
 fn append_and_trim(store: &dyn MessageStore, new_messages: Vec<Message>) -> AppResult<()> {
@@ -405,6 +419,8 @@ mod tests {
         assert_eq!(result.assistant.status, Status::Done);
         let result_ref = result.assistant.result_ref.as_deref().unwrap();
         assert!(result_ref.starts_with("results/"));
+        // 单图：result_refs 与 result_ref（第一张）一致
+        assert_eq!(result.assistant.result_refs, vec![result_ref.to_string()]);
         // b64 "aGVsbG8=" = "hello"
         let result_file = env.cache_root.join(result_ref);
         assert_eq!(std::fs::read(result_file).unwrap(), b"hello");
@@ -418,6 +434,43 @@ mod tests {
             phases,
             vec![PHASE_COMPRESSING, PHASE_REQUESTING, PHASE_SAVING]
         );
+    }
+
+    #[test]
+    fn send_多图响应_全部结果落盘() {
+        let mut env = setup_env("image: {type: string}");
+        // 图层拆分形态：底图 + 图层两张（b64 "aGVsbG8=" = "hello"、"d29ybGQ=" = "world"）
+        let mock = env
+            .server
+            .mock("POST", "/edits")
+            .with_status(200)
+            .with_body(
+                r#"{"data":[{"b64_json":"aGVsbG8=","z_index":0},{"b64_json":"d29ybGQ=","z_index":1}]}"#,
+            )
+            .create();
+
+        let result = send_message(
+            &env.store,
+            &env.config_dir,
+            &env.cache_root,
+            &send_input(&env, json!({})),
+            &|_| {},
+        )
+        .unwrap();
+
+        mock.assert();
+        let result_refs = &result.assistant.result_refs;
+        assert_eq!(result_refs.len(), 2, "多图应全部落盘");
+        assert_eq!(
+            result.assistant.result_ref.as_deref(),
+            Some(result_refs[0].as_str())
+        );
+        let contents: Vec<Vec<u8>> = result_refs
+            .iter()
+            .map(|reference| std::fs::read(env.cache_root.join(reference)).unwrap())
+            .collect();
+        assert_eq!(contents[0], b"hello".to_vec());
+        assert_eq!(contents[1], b"world".to_vec());
     }
 
     #[test]
@@ -535,6 +588,7 @@ mod tests {
         mock.assert();
         assert_eq!(updated.status, Status::Done);
         assert!(updated.result_ref.is_some());
+        assert_eq!(updated.result_refs.len(), 1);
 
         let messages = env.store.load().unwrap();
         assert_eq!(messages.len(), 2, "重试不新增消息");

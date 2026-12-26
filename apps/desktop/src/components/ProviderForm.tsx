@@ -16,6 +16,7 @@ import {
   NativeSelectOption,
 } from "~/components/ui/native-select";
 import type { ParamSchemaEntry, ProviderConfig } from "~/lib/ipc";
+import { normalizeOptions } from "~/lib/ipc";
 import { commitValue } from "~/lib/text-input";
 
 interface Props {
@@ -28,12 +29,21 @@ interface Props {
   onCancel: () => void;
 }
 
+interface OptionRow {
+  id: number;
+  value: string;
+  description: string;
+}
+
 interface ParamRow {
   /** 行的稳定标识：供 `<For keyed>` 原位更新行，避免打字时重建 DOM 丢焦点 */
   id: number;
   key: string;
   type: string;
   default: string;
+  description: string;
+  /** 下拉选项（params_schema.options，dev-design §3.2） */
+  options: OptionRow[];
 }
 
 const PARAM_TYPES = ["string", "number", "integer", "boolean"];
@@ -49,10 +59,36 @@ const ENCODING_TYPES = [
 ];
 
 let nextRowId = 0;
+let nextOptionId = 0;
 
 function createRow(init: Partial<ParamRow> = {}): ParamRow {
   nextRowId += 1;
-  return { id: nextRowId, key: "", type: "string", default: "", ...init };
+  return {
+    id: nextRowId,
+    key: "",
+    type: "string",
+    default: "",
+    description: "",
+    options: [],
+    ...init,
+  };
+}
+
+function createOptionRow(init: Partial<OptionRow> = {}): OptionRow {
+  nextOptionId += 1;
+  return { id: nextOptionId, value: "", description: "", ...init };
+}
+
+/** 参数取值按声明类型解析（default / options 共用） */
+function parseValue(type: string, raw: string): string | number | boolean {
+  if (type === "number" || type === "integer") {
+    const parsed = Number(raw);
+    return type === "integer" ? Math.trunc(parsed) : parsed;
+  }
+  if (type === "boolean") {
+    return raw === "true";
+  }
+  return raw;
 }
 
 function initRows(schema?: Record<string, ParamSchemaEntry>): ParamRow[] {
@@ -64,6 +100,13 @@ function initRows(schema?: Record<string, ParamSchemaEntry>): ParamRow[] {
         key,
         type: PARAM_TYPES.includes(entry.type) ? entry.type : "string",
         default: entry.default != null ? String(entry.default) : "",
+        description: entry.description ?? "",
+        options: normalizeOptions(entry).map((option) =>
+          createOptionRow({
+            value: String(option.value),
+            description: option.description ?? "",
+          }),
+        ),
       }),
     );
 }
@@ -96,6 +139,25 @@ export default function ProviderForm(props: Props): JSX.Element {
     setRows(rows().map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
 
+  const updateOption = (
+    index: number,
+    optionIndex: number,
+    patch: Partial<OptionRow>,
+  ): void => {
+    setRows(
+      rows().map((row, i) =>
+        i === index
+          ? {
+              ...row,
+              options: row.options.map((option, j) =>
+                j === optionIndex ? { ...option, ...patch } : option,
+              ),
+            }
+          : row,
+      ),
+    );
+  };
+
   const buildParamsSchema = (): Record<string, ParamSchemaEntry> => {
     const schema: Record<string, ParamSchemaEntry> = {};
     for (const row of rows()) {
@@ -104,14 +166,28 @@ export default function ProviderForm(props: Props): JSX.Element {
       const entry: ParamSchemaEntry = { type: row.type };
       const raw = row.default.trim();
       if (raw !== "") {
-        if (row.type === "number" || row.type === "integer") {
-          entry.default =
-            row.type === "integer" ? Math.trunc(Number(raw)) : Number(raw);
-        } else if (row.type === "boolean") {
-          entry.default = raw === "true";
-        } else {
-          entry.default = raw;
-        }
+        entry.default = parseValue(row.type, raw);
+      }
+      const description = row.description.trim();
+      if (description !== "") {
+        entry.description = description;
+      }
+      const options = row.options
+        .map((option) => ({
+          value: option.value.trim(),
+          description: option.description.trim(),
+        }))
+        .filter((option) => option.value !== "");
+      if (options.length > 0) {
+        // 无描述的选项序列化为纯标量（dev-design §3.2）
+        entry.options = options.map((option) =>
+          option.description
+            ? {
+                value: parseValue(row.type, option.value),
+                description: option.description,
+              }
+            : parseValue(row.type, option.value),
+        );
       }
       schema[key] = entry;
     }
@@ -134,6 +210,24 @@ export default function ProviderForm(props: Props): JSX.Element {
       .map((row) => row.key.trim())
       .filter(Boolean);
     if (new Set(keys).size !== keys.length) return "参数名不能重复";
+    for (const row of rows()) {
+      const label = row.key.trim() || "（未命名）";
+      const values = row.options
+        .map((option) => option.value.trim())
+        .filter(Boolean);
+      if (row.type === "boolean" && values.length > 0) {
+        return `参数 ${label} 是开关类型，不需要下拉选项`;
+      }
+      if (new Set(values).size !== values.length) {
+        return `参数 ${label} 的选项值不能重复`;
+      }
+      if (
+        (row.type === "number" || row.type === "integer") &&
+        values.some((value) => Number.isNaN(Number(value)))
+      ) {
+        return `参数 ${label} 的选项值必须是数字`;
+      }
+    }
     return null;
   };
 
@@ -248,44 +342,111 @@ export default function ProviderForm(props: Props): JSX.Element {
 
             <For each={rows()} keyed={(row) => row.id}>
               {(row, index) => (
-                <div class="flex items-center gap-2">
-                  <Input
-                    placeholder="参数名"
-                    value={row().key}
-                    onValueChange={commitValue((value) =>
-                      updateRow(index(), { key: value }),
-                    )}
-                  />
-                  <NativeSelect
-                    value={row().type}
-                    onChange={(e) =>
-                      updateRow(index(), { type: e.currentTarget.value })
-                    }
-                  >
-                    <For each={PARAM_TYPES}>
-                      {(type) => (
-                        <NativeSelectOption value={type}>
-                          {type}
-                        </NativeSelectOption>
+                <div class="flex flex-col gap-1.5 rounded-lg border border-border/60 p-2">
+                  <div class="flex items-center gap-2">
+                    <Input
+                      placeholder="参数名"
+                      value={row().key}
+                      onValueChange={commitValue((value) =>
+                        updateRow(index(), { key: value }),
+                      )}
+                    />
+                    <NativeSelect
+                      value={row().type}
+                      onChange={(e) =>
+                        updateRow(index(), { type: e.currentTarget.value })
+                      }
+                    >
+                      <For each={PARAM_TYPES}>
+                        {(type) => (
+                          <NativeSelectOption value={type}>
+                            {type}
+                          </NativeSelectOption>
+                        )}
+                      </For>
+                    </NativeSelect>
+                    <Input
+                      placeholder="默认值（可空）"
+                      value={row().default}
+                      onValueChange={commitValue((value) =>
+                        updateRow(index(), { default: value }),
+                      )}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="shrink-0"
+                      onClick={() =>
+                        setRows(rows().filter((_, i) => i !== index()))
+                      }
+                    >
+                      删除
+                    </Button>
+                  </div>
+                  <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center gap-2">
+                      <Input
+                        placeholder="参数描述（可空，界面提示）"
+                        value={row().description}
+                        onValueChange={commitValue((value) =>
+                          updateRow(index(), { description: value }),
+                        )}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        class="shrink-0"
+                        title="添加下拉选项：声明后对话页用下拉框展示与切换"
+                        onClick={() =>
+                          updateRow(index(), {
+                            options: [...row().options, createOptionRow()],
+                          })
+                        }
+                      >
+                        + 选项
+                      </Button>
+                    </div>
+                    <For each={row().options} keyed={(option) => option.id}>
+                      {(option, optionIndex) => (
+                        <div class="flex items-center gap-2 pl-2">
+                          <Input
+                            class="h-7 text-xs"
+                            placeholder="选项值"
+                            value={option().value}
+                            onValueChange={commitValue((value) =>
+                              updateOption(index(), optionIndex(), {
+                                value,
+                              }),
+                            )}
+                          />
+                          <Input
+                            class="h-7 text-xs"
+                            placeholder="选项描述（可空，下拉框中展示）"
+                            value={option().description}
+                            onValueChange={commitValue((value) =>
+                              updateOption(index(), optionIndex(), {
+                                description: value,
+                              }),
+                            )}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            class="shrink-0"
+                            onClick={() =>
+                              updateRow(index(), {
+                                options: row().options.filter(
+                                  (_, i) => i !== optionIndex(),
+                                ),
+                              })
+                            }
+                          >
+                            删除
+                          </Button>
+                        </div>
                       )}
                     </For>
-                  </NativeSelect>
-                  <Input
-                    placeholder="默认值（可空）"
-                    value={row().default}
-                    onValueChange={commitValue((value) =>
-                      updateRow(index(), { default: value }),
-                    )}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setRows(rows().filter((_, i) => i !== index()))
-                    }
-                  >
-                    删除
-                  </Button>
+                  </div>
                 </div>
               )}
             </For>

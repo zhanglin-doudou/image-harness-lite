@@ -174,13 +174,16 @@ MVP 按用户指定的四字段结构，`api_key` **以明文写入 YAML**。这
 
 * 模板只包含 `name`、`api`、`params_schema` 三项（**不含 `api_key`**）；预置文件随应用发布，不是 `providers/*.yaml`，不参与配置扫描。
 * “从预置新增”打开配置表单并预填模板内容，`api_key` 由用户填写；保存走标准新建流程（`name` 唯一性校验、文件权限等与手工创建无差别）。
-* 预置提取自对应厂商的公开接口文档；参数超出 `params_schema` 表达能力（对象类型）或与应用“单图、一次性响应”语义冲突的参数不纳入。
+* 预置提取自对应厂商的公开接口文档；参数超出 `params_schema` 表达能力或与应用语义冲突的参数不纳入。
+* `params_schema` 的普通参数可声明 `options`（可选值列表，每项为「值 + 可选描述」）与 `description`（参数说明）；对话页「高级参数」对声明了 `options` 的参数用**下拉框**展示与切换，未声明的仍用文本/数字/勾选控件。
+* 参数键可用点号表达请求体的嵌套对象（如 `layer_decomposition_options.max_images`）。
+* 接口返回**多张图片**（如图层拆分、组图）时，对话消息中全部展示。
 
 首个预置模板（提取自火山方舟「图片生成」API 文档）：
 
 | **name**                | **api**                                                   | **params_schema 要点**                                                                    |
 | ----------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 火山方舟图片生成API     | `https://ark.cn-beijing.volces.com/api/plan/v3/images/generations` | `model`/`size`/`output_format`/`response_format`/`watermark` 等标量参数；`image` 声明为 JSON + Base64（`data:image/…;base64,…` 编码） |
+| 火山方舟图片生成API     | `https://ark.cn-beijing.volces.com/api/plan/v3/images/generations` | `model`/`size`/`watermark`/`safety_identifier` 标量参数；`output_format`/`response_format`/`background` 声明 `options` 可选值与描述（下拉框展示）；`layer_decomposition` 图层拆分开关 + `layer_decomposition_options.max_images`/`layer_decomposition_options.text_recognition` 拆分配置（点号键表达嵌套对象）；`image` 声明为 JSON + Base64（`data:image/…;base64,…` 编码） |
 
 ***
 
@@ -204,7 +207,8 @@ MVP 按用户指定的四字段结构，`api_key` **以明文写入 YAML**。这
 | `role`          | `user` / `assistant`          | 消息角色               |
 | `text`          | string                        | 用户提示词或助手文本         |
 | `image_ref`     | string?                       | 用户上传图片的缓存文件路径或内容哈希 |
-| `result_ref`    | string?                       | 生成结果缓存路径或远程 URL    |
+| `result_ref`    | string?                       | 生成结果缓存路径或远程 URL（第一张，兼容旧数据）  |
+| `result_refs`   | string[]                      | 全部生成结果（图层拆分等多图场景）；旧数据为空时前端回退 `result_ref` |
 | `provider_name` | string?                       | 发送时使用的配置名快照        |
 | `provider_file` | string?                       | 发送时使用的配置文件名快照      |
 | `params`        | object?                       | 本次请求实际使用的参数        |
@@ -275,7 +279,8 @@ ConversationStore (tauri-plugin-store JSON)
 
 Message
   ├─ id, role, text
-  ├─ image_ref?, result_ref?
+  ├─ image_ref?, result_ref?（第一张）
+  ├─ result_refs[]（全部生成结果）
   ├─ provider_name?, provider_file?
   ├─ params?
   ├─ created_at
@@ -323,4 +328,5 @@ Message
 6. 删除当前配置后自动切换到其他有效配置；列表为空时禁止发送并提示去设置页配置。
 7. 对话记录重启后仍存在；超过 100 条或 30 天的记录被自动裁剪。
 8. “清理图片缓存”和“清空对话”分别可用，互不影响，且**不删除**提供商 YAML 与 `settings.yaml`。
-9. 打包 DMG 体积符合目标区间；应用不依赖本地模型文件；日志与错误信息不包含 `api_key`。
+9. 声明了 `options` 的参数在「高级参数」中以下拉框展示并可切换取值；接口返回多张图片（如图层拆分）时对话中全部展示，清理缓存后全部标记“图片已清理”。
+10. 打包 DMG 体积符合目标区间；应用不依赖本地模型文件；日志与错误信息不包含 `api_key`。

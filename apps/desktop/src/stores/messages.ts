@@ -53,6 +53,7 @@ export async function sendMessage(input: SendInput): Promise<void> {
       text: input.prompt,
       image_ref: input.imagePath,
       result_ref: null,
+      result_refs: [],
       provider_name: input.providerName ?? null,
       provider_file: input.providerFile,
       params: null,

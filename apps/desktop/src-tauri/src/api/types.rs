@@ -6,7 +6,7 @@
 use serde_json::{json, Value};
 use serde_yaml::Mapping;
 
-use crate::config::schema::{get_key, ImageFieldStyle};
+use crate::config::schema::{get_key, option_values, value_matches_type, ImageFieldStyle};
 
 /// 请求中的固定字段名（MVP 协议不抽象图片字段名，dev-design §7.1）
 pub const PROMPT_FIELD: &str = "prompt";
@@ -32,7 +32,8 @@ impl From<ImageFieldStyle> for BodyStyle {
 
 /// 参数合并（dev-design §7.1 params 合并）：
 /// schema 默认值 ← 用户覆盖值；仅 schema 内 key（排除保留项 `image`）；
-/// 类型不符报错；schema 外的覆盖值直接丢弃。
+/// 类型不符报错；声明了 `options` 的参数取值必须命中枚举；
+/// 点号嵌套键（§3.2）展开为嵌套对象；schema 外的覆盖值直接丢弃。
 pub fn merge_params(schema: &Mapping, overrides: &Value) -> Result<Value, String> {
     let mut merged = serde_json::Map::new();
 
@@ -55,6 +56,13 @@ pub fn merge_params(schema: &Mapping, overrides: &Value) -> Result<Value, String
                 if !value_matches_type(entry_type, v) {
                     return Err(format!("参数 {key} 类型不符：期望 {entry_type}"));
                 }
+                if let Some(options) = option_values(entry) {
+                    if !options.contains(v) {
+                        return Err(format!(
+                            "参数 {key} 的取值不在可选范围内，请从下拉选项中选择"
+                        ));
+                    }
+                }
                 v.clone()
             }
             _ => match get_key(entry, "default") {
@@ -63,10 +71,63 @@ pub fn merge_params(schema: &Mapping, overrides: &Value) -> Result<Value, String
                 None => continue,
             },
         };
-        merged.insert(key.to_string(), value);
+        insert_nested(&mut merged, key, value)?;
     }
 
     Ok(Value::Object(merged))
+}
+
+/// 点号嵌套键插入（dev-design §3.2）：`a.b` → `{"a": {"b": …}}`；
+/// 中间节点已存在且非对象时报嵌套冲突
+fn insert_nested(
+    map: &mut serde_json::Map<String, Value>,
+    key: &str,
+    value: Value,
+) -> Result<(), String> {
+    let mut segments: Vec<&str> = key.split('.').collect();
+    let last = segments
+        .pop()
+        .filter(|segment| !segment.is_empty())
+        .ok_or_else(|| format!("参数键非法：{key}"))?;
+    let mut cursor = map;
+    for segment in segments {
+        let node = cursor
+            .entry(segment.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        cursor = node
+            .as_object_mut()
+            .ok_or_else(|| format!("参数键存在嵌套冲突：{key}"))?;
+    }
+    cursor.insert(last.to_string(), value);
+    Ok(())
+}
+
+/// multipart 文本字段展开（dev-design §7.1）：嵌套对象展开为点号字段名，
+/// 如 `layer_decomposition_options.max_images=30`
+pub fn flatten_params(params: &Value) -> Vec<(String, String)> {
+    fn walk(prefix: &str, value: &Value, out: &mut Vec<(String, String)>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    let nested = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    walk(&nested, child, out);
+                }
+            }
+            other => out.push((prefix.to_string(), value_to_text(other))),
+        }
+    }
+
+    let mut flattened = Vec::new();
+    if let Value::Object(map) = params {
+        for (key, value) in map {
+            walk(key, value, &mut flattened);
+        }
+    }
+    flattened
 }
 
 /// JSON 请求体（`image.type` = string/string[]）；`prompt` 已注入 system_prompt
@@ -97,16 +158,6 @@ pub fn value_to_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         other => other.to_string(),
-    }
-}
-
-fn value_matches_type(entry_type: &str, value: &Value) -> bool {
-    match entry_type {
-        "string" => value.is_string(),
-        "number" => value.is_f64() || value.is_i64() || value.is_u64(),
-        "integer" => value.is_i64() || value.is_u64(),
-        "boolean" => value.is_boolean(),
-        _ => true,
     }
 }
 
@@ -169,6 +220,44 @@ mod tests {
         assert!(merge_params(&s, &json!({"n": "oops"})).is_err());
         assert!(merge_params(&s, &json!({"b": 1})).is_err());
         assert!(merge_params(&s, &json!({"n": 2})).is_ok());
+    }
+
+    #[test]
+    fn merge_点号键展开为嵌套对象() {
+        let s = schema(
+            "layer_decomposition_options.max_images: {type: integer, default: 30}\nlayer_decomposition_options.text_recognition: {type: boolean}",
+        );
+        let merged = merge_params(
+            &s,
+            &json!({"layer_decomposition_options.text_recognition": true}),
+        )
+        .unwrap();
+        assert_eq!(
+            merged,
+            json!({"layer_decomposition_options": {"max_images": 30, "text_recognition": true}})
+        );
+    }
+
+    #[test]
+    fn merge_options取值约束() {
+        let s = schema("bg: {type: string, options: [auto, transparent]}");
+        assert!(merge_params(&s, &json!({"bg": "transparent"})).is_ok());
+        let err = merge_params(&s, &json!({"bg": "red"})).unwrap_err();
+        assert!(err.contains("不在可选范围"));
+    }
+
+    #[test]
+    fn flatten_嵌套对象展开为点号字段() {
+        let flattened = flatten_params(&json!({
+            "model": "m",
+            "layer_decomposition_options": {"max_images": 30}
+        }));
+        assert_eq!(flattened.len(), 2);
+        assert!(flattened.contains(&("model".to_string(), "m".to_string())));
+        assert!(flattened.contains(&(
+            "layer_decomposition_options.max_images".to_string(),
+            "30".to_string()
+        )));
     }
 
     #[test]

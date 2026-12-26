@@ -6,7 +6,7 @@
 //! - multipart 路线：文件字段 `image` + 文本字段 `prompt` + 额外参数文本字段
 //! - JSON 路线：`image` = Base64 字符串（string[] 时单元素数组），参数并入顶层
 //! - system_prompt 注入 prompt 前缀（pipeline 负责拼接）
-//! - 响应：`{"data":[{"b64_json"|"url": ...}]}`，兼容顶层 `b64_json`/`url`
+//! - 响应：`{"data":[{"b64_json"|"url": ...}, ...]}` 全量解析（多图/图层），兼容顶层 `b64_json`/`url`
 
 pub mod types;
 
@@ -18,19 +18,28 @@ use ureq::unversioned::multipart::Form;
 
 use crate::config::schema::{self, ImageEncoding, ProviderConfig};
 use crate::error::{redact, AppError, AppResult};
-use types::{value_to_text, BodyStyle, IMAGE_FIELD, PROMPT_FIELD};
+use types::{BodyStyle, IMAGE_FIELD, PROMPT_FIELD};
 
 /// 连接/整体超时（dev-design §7.3）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const GLOBAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// 错误摘要截断长度（dev-design §9.2）
 const SUMMARY_LIMIT: usize = 512;
+/// 响应体读取上限（ureq 默认 10MB 不够容纳图层拆分/组图的多张 Base64 图，
+/// 提高到 256MB；一次读入内存解析，超大结果建议改用 response_format=url）
+const MAX_RESPONSE_SIZE: u64 = 256 * 1024 * 1024;
 
-/// 期望响应形态（OpenAI images/edits 风格）：b64_json 或 url 二选一
+/// 单张结果图（OpenAI images/edits 风格）：b64_json 或 url 二选一
 #[derive(Debug, Clone)]
-pub struct ApiResponse {
+pub struct ApiImage {
     pub b64_json: Option<String>,
     pub url: Option<String>,
+}
+
+/// 期望响应形态：`data` 数组**全量**解析（图层拆分/组图返回多张，dev-design §7.2）
+#[derive(Debug, Clone)]
+pub struct ApiResponse {
+    pub images: Vec<ApiImage>,
 }
 
 fn agent() -> ureq::Agent {
@@ -57,14 +66,8 @@ pub fn call(
     let result = (|| -> AppResult<(u16, Vec<u8>)> {
         let mut response = match style {
             BodyStyle::Multipart => {
-                // 参数值需要活过 send 调用
-                let param_pairs: Vec<(String, String)> = match params {
-                    Value::Object(map) => map
-                        .iter()
-                        .map(|(k, v)| (k.clone(), value_to_text(v)))
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                // 嵌套对象展开为点号字段名（dev-design §7.1），参数值需要活过 send 调用
+                let param_pairs: Vec<(String, String)> = types::flatten_params(params);
                 let mut form = Form::new().text(PROMPT_FIELD, prompt);
                 form = form
                     .file(IMAGE_FIELD, image_path)
@@ -95,7 +98,7 @@ pub fn call(
             }
         };
         let status = response.status().as_u16();
-        let bytes = response.body_mut().read_to_vec().map_err(map_ureq_err)?;
+        let bytes = read_body(response.body_mut())?;
         Ok((status, bytes))
     })();
 
@@ -110,20 +113,24 @@ pub fn call(
     parse_response(&bytes).map_err(|e| redact_error(e, &provider.api_key))
 }
 
-/// 响应解析（纯函数）：b64_json / url 二选一；含 error.message 时转为 Api 错误
+/// 响应解析（纯函数）：`data` 数组全量解析（每项 b64_json / url 二选一），
+/// 兼容顶层单图形态；无图片但含 error.message 时转为 Api 错误
 pub fn parse_response(body: &[u8]) -> AppResult<ApiResponse> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| AppError::ApiUnexpectedResponse(summarize_bytes(body)))?;
 
-    let item: &Value = value.get("data").and_then(|d| d.get(0)).unwrap_or(&value);
-
-    let b64_json = item
-        .get("b64_json")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let url = item.get("url").and_then(Value::as_str).map(str::to_string);
-    if b64_json.is_some() || url.is_some() {
-        return Ok(ApiResponse { b64_json, url });
+    let mut images = Vec::new();
+    if let Some(items) = value.get("data").and_then(Value::as_array) {
+        for item in items {
+            if let Some(image) = extract_image(item) {
+                images.push(image);
+            }
+        }
+    } else if let Some(image) = extract_image(&value) {
+        images.push(image);
+    }
+    if !images.is_empty() {
+        return Ok(ApiResponse { images });
     }
 
     if let Some(message) = value
@@ -138,6 +145,20 @@ pub fn parse_response(body: &[u8]) -> AppResult<ApiResponse> {
     }
 
     Err(AppError::ApiUnexpectedResponse(summarize_bytes(body)))
+}
+
+/// 单项提取：b64_json / url 二选一，都没有则跳过（如组图中失败项）
+fn extract_image(item: &Value) -> Option<ApiImage> {
+    let b64_json = item
+        .get("b64_json")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let url = item.get("url").and_then(Value::as_str).map(str::to_string);
+    if b64_json.is_some() || url.is_some() {
+        Some(ApiImage { b64_json, url })
+    } else {
+        None
+    }
 }
 
 /// 从错误响应体提取可读摘要：优先 `error.message`，否则截断原文
@@ -163,7 +184,7 @@ pub fn download(url: &str, dest: &Path) -> AppResult<()> {
             summary: "结果图片下载失败".to_string(),
         });
     }
-    let bytes = response.body_mut().read_to_vec().map_err(map_ureq_err)?;
+    let bytes = read_body(response.body_mut())?;
     std::fs::write(dest, bytes).map_err(|e| AppError::Image(format!("写入结果图片失败：{e}")))
 }
 
@@ -180,6 +201,14 @@ pub fn redact_error(error: AppError, secret: &str) -> AppError {
         AppError::Image(message) => AppError::Image(redact(&message, &[secret])),
         other => other,
     }
+}
+
+/// 读响应体：显式提高 ureq 的 10MB 默认上限（多图 Base64 响应会更大）
+fn read_body(body: &mut ureq::Body) -> AppResult<Vec<u8>> {
+    body.with_config()
+        .limit(MAX_RESPONSE_SIZE)
+        .read_to_vec()
+        .map_err(map_ureq_err)
 }
 
 fn map_ureq_err(error: ureq::Error) -> AppError {
@@ -217,26 +246,52 @@ mod tests {
     #[test]
     fn parse_接受b64_json形态() {
         let resp = parse_response(br#"{"data":[{"b64_json":"AAA="}]}"#).unwrap();
-        assert_eq!(resp.b64_json.as_deref(), Some("AAA="));
-        assert!(resp.url.is_none());
+        assert_eq!(resp.images.len(), 1);
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("AAA="));
+        assert!(resp.images[0].url.is_none());
     }
 
     #[test]
     fn parse_接受url形态() {
         let resp = parse_response(br#"{"data":[{"url":"https://cdn/x.png"}]}"#).unwrap();
-        assert_eq!(resp.url.as_deref(), Some("https://cdn/x.png"));
+        assert_eq!(resp.images[0].url.as_deref(), Some("https://cdn/x.png"));
     }
 
     #[test]
     fn parse_兼容顶层形态() {
         let resp = parse_response(br#"{"b64_json":"BBB="}"#).unwrap();
-        assert_eq!(resp.b64_json.as_deref(), Some("BBB="));
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("BBB="));
+    }
+
+    #[test]
+    fn parse_多图全量返回并保持顺序() {
+        let resp = parse_response(
+            r#"{"data":[
+                {"b64_json":"BASE=","z_index":0,"name":"底图"},
+                {"url":"https://cdn/layer-1.png","z_index":1},
+                {"error":{"message":"layer failed"}}
+            ]}"#
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(resp.images.len(), 2, "无图数据的条目跳过，其余全量返回");
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("BASE="));
+        assert_eq!(
+            resp.images[1].url.as_deref(),
+            Some("https://cdn/layer-1.png")
+        );
     }
 
     #[test]
     fn parse_error对象转api错误() {
         let err = parse_response(br#"{"error":{"message":"quota exceeded"}}"#).unwrap_err();
         assert!(matches!(err, AppError::Api { summary, .. } if summary == "quota exceeded"));
+    }
+
+    #[test]
+    fn parse_无图片且无error时截断摘要() {
+        let err = parse_response(br#"{"data":[]}"#).unwrap_err();
+        assert!(matches!(err, AppError::ApiUnexpectedResponse(s) if s.contains("data")));
     }
 
     #[test]
@@ -293,7 +348,7 @@ mod tests {
         .unwrap();
 
         mock.assert();
-        assert_eq!(resp.b64_json.as_deref(), Some("aGVsbG8="));
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("aGVsbG8="));
     }
 
     #[test]
@@ -324,7 +379,7 @@ mod tests {
         .unwrap();
 
         mock.assert();
-        assert_eq!(resp.b64_json.as_deref(), Some("aGVsbG8="));
+        assert_eq!(resp.images[0].b64_json.as_deref(), Some("aGVsbG8="));
     }
 
     #[test]
@@ -353,7 +408,7 @@ mod tests {
         .unwrap();
 
         mock.assert();
-        assert_eq!(resp.url.as_deref(), Some("https://cdn/x.png"));
+        assert_eq!(resp.images[0].url.as_deref(), Some("https://cdn/x.png"));
     }
 
     #[test]
@@ -411,13 +466,16 @@ mod tests {
         buf
     }
 
-    /// 联调样例图（64x64）：满足火山方舟输入要求（宽高 > 14px、总像素 ≥ 196）
-    fn sample_png() -> Vec<u8> {
+    /// 联调样例图（size x size）：宽高 > 14px；图生图总像素 ≥ 196、
+    /// 图层拆分总像素 ≥ 512x512（262144px），按场景传入尺寸
+    fn sample_png(size: u32) -> Vec<u8> {
         use image::{ImageEncoder, Rgb, RgbImage};
-        let img = RgbImage::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 128]));
+        let img = RgbImage::from_fn(size, size, |x, y| {
+            Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
         let mut buf = Vec::new();
         image::codecs::png::PngEncoder::new(&mut buf)
-            .write_image(img.as_raw(), 64, 64, image::ExtendedColorType::Rgb8)
+            .write_image(img.as_raw(), size, size, image::ExtendedColorType::Rgb8)
             .unwrap();
         buf
     }
@@ -449,7 +507,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let image_path = dir.path().join("input.png");
-        std::fs::write(&image_path, sample_png()).unwrap();
+        std::fs::write(&image_path, sample_png(64)).unwrap();
 
         let resp = call(
             &provider,
@@ -461,10 +519,74 @@ mod tests {
         .expect("预置链路应调用成功（检查 ARK_API_KEY 是否有效、模型是否开通）");
 
         // 响应契约：response_format=b64_json → data[0].b64_json 可解码为合法图片
-        let b64 = resp.b64_json.expect("应返回 b64_json");
+        let b64 = resp.images[0].b64_json.clone().expect("应返回 b64_json");
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .expect("b64_json 应为合法 Base64");
         image::load_from_memory(&bytes).expect("返回内容应为合法图片");
+    }
+
+    /// 图层拆分冒烟：`layer_decomposition` + `layer_decomposition_options`（点号嵌套键）
+    /// 走完整链路，断言多图全量返回（底图 + 图层）且每张都是合法图片。
+    #[test]
+    #[ignore = "需要 ARK_API_KEY 与外网，联调时手动运行"]
+    fn live_火山方舟预置_图层拆分() {
+        use base64::Engine;
+
+        use crate::config::schema::image_style;
+
+        let api_key = std::env::var("ARK_API_KEY")
+            .expect("请先在 .env 配置 ARK_API_KEY 并注入环境变量（见 scripts/ark-smoke.sh）");
+        let preset = crate::config::presets::list()
+            .into_iter()
+            .find(|p| p.id == "volcano-ark-image-generation")
+            .expect("内置预置应存在");
+
+        let params = types::merge_params(
+            &preset.params_schema,
+            &json!({
+                "layer_decomposition": true,
+                "layer_decomposition_options.max_images": 3
+            }),
+        )
+        .expect("图层拆分参数应可合并");
+        assert_eq!(
+            params["layer_decomposition_options"]["max_images"],
+            json!(3),
+            "点号嵌套键应展开为嵌套对象"
+        );
+
+        let mut provider = provider_with_schema(&preset.api, preset.params_schema.clone());
+        provider.api_key = api_key;
+
+        let dir = tempfile::tempdir().unwrap();
+        let image_path = dir.path().join("input.png");
+        // 图层拆分要求总像素 ≥ 512x512（262144px），取 512x512
+        std::fs::write(&image_path, sample_png(512)).unwrap();
+
+        let resp = call(
+            &provider,
+            BodyStyle::from(image_style(&provider.params_schema)),
+            "把这张图拆分为背景和主体两个图层",
+            &image_path,
+            &params,
+        )
+        .expect("图层拆分链路应调用成功（检查模型是否支持图层拆分）");
+
+        assert!(!resp.images.is_empty(), "应返回底图与图层多张图片");
+        for image in &resp.images {
+            let raw = match (&image.b64_json, &image.url) {
+                (Some(b64), _) => base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .expect("b64_json 应为合法 Base64"),
+                (None, Some(url)) => {
+                    let dest = dir.path().join("layer.png");
+                    download(url, &dest).expect("图层 URL 应可下载");
+                    std::fs::read(&dest).unwrap()
+                }
+                _ => panic!("每张图应有 b64_json 或 url"),
+            };
+            image::load_from_memory(&raw).expect("返回内容应为合法图片");
+        }
     }
 }

@@ -125,7 +125,8 @@ pub struct Message {
     pub role: Role,                   // User | Assistant
     pub text: String,
     pub image_ref: Option<String>,    // cache/images/<hash>.<ext>（相对缓存根）
-    pub result_ref: Option<String>,   // cache/results/<id>.png 或远程 URL
+    pub result_ref: Option<String>,   // cache/results/<id>-1.png 或远程 URL（第一张，兼容旧数据）
+    pub result_refs: Vec<String>,     // 全部生成结果（多图场景）；旧数据为空时前端回退 result_ref
     pub provider_name: Option<String>,
     pub provider_file: Option<String>,
     pub params: Option<serde_json::Value>,
@@ -137,6 +138,30 @@ pub struct Message {
 ### 3.2 `params_schema` 校验规则
 
 每个 entry：key 为 string；value 为 mapping 且至少含 `type`（`string` | `number` | `integer` | `boolean`）与可选 `default`。校验失败→该配置标记“无效”（`ProviderEntry::Invalid { file, error }`），隔离展示，不阻塞其他配置。
+
+**普通参数 entry 键白名单**：`type` / `default` / `description` / `options`，未知键拒绝（与保留项 `image` 同等严格）：
+
+* `description`（可选，string）：参数说明，前端作提示展示；
+* `options`（可选）：可选值枚举，声明后前端「高级参数」用下拉框展示与切换，且取值（含 `default` 与用户覆盖值）必须命中枚举：
+
+```yaml
+params_schema:
+  background:
+    type: string
+    description: "透明通道模式"
+    options:
+      - value: "auto"
+        description: "自动判断是否需要透明背景"
+      - value: "transparent"        # 纯标量项等价于 {value: …}（无描述）
+      - value: "opaque"
+        description: "输出不透明图片"
+```
+
+`options` 校验规则：仅 `string`/`number`/`integer`（`boolean` 本身即二值，不接受）；非空列表；每项为标量或 `{value, description?}`（未知键拒绝）；`value` 类型必须与 `type` 匹配且不重复；`description` 必须是 string；`default` 若存在必须命中枚举。非法取值→该配置标记“无效”。
+
+**嵌套键（点号）**：参数键可用点号表达请求体的嵌套对象，如 `layer_decomposition_options.max_images` 在 JSON 请求体中生成 `{"layer_decomposition_options": {"max_images": …}}`。校验规则：每段非空；首段不得是保留项 `image`；同一 schema 内不得既有 `a` 又有 `a.b`（嵌套冲突报错）。
+
+非法取值（其他 type、其他 encoding、未知键、非法 options/嵌套键）→ 该配置标记“无效”。
 
 **保留项 `image`**：`params_schema.image` 不是普通参数，而是图片传输格式声明，参与校验并从“额外参数”集合中排除：
 
@@ -176,7 +201,7 @@ app_config_dir()/            # ~/Library/Application Support/<bundle-id>/
   conversations.json         # tauri-plugin-store 默认位置
 app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
   images/<sha256>.<ext>      # 压缩结果，按内容哈希命名
-  results/<message-id>.png   # 生成结果
+  results/<message-id>-<n>.png  # 生成结果（n 从 1 起；多图/图层拆分逐张落盘）
 ```
 
 > 缓存放 `app_cache_dir` 便于 macOS 系统级清理；对话放 config dir 保证“清缓存不删对话”。
@@ -232,8 +257,8 @@ app_cache_dir()/             # ~/Library/Caches/<bundle-id>/
 * 定义文件：`src-tauri/presets/<id>.yaml`，顶层仅 `name`、`api`、`params_schema` 三键（**无 `api_key`**），编译期 `include_str!` 内置；文件名（去扩展名）即稳定 `id`。
 * `list_presets() -> Vec<ProviderPreset { id, name, api, params_schema }>`：解析内置 YAML；`name`/`api`/`params_schema` 复用 §4.3 校验（不含 `api_key` 与 name 唯一性）。
 * 预置不是 `providers/*.yaml`，不参与配置扫描；应用预置 = 前端预填表单 → 走 `save_provider` 新建流程（slug、唯一性、0600 语义不变）。
-* 首个预置：**火山方舟图片生成API**（`volcano-ark-image-generation.yaml`），依据火山方舟「图片生成」API 文档（`https://ark.volcengine.com/ark/region:cn-beijing/docs/image-generation-api`）提取 `api` 与 `params_schema`：`model`/`size`/`output_format`/`response_format`/`watermark`/`background`/`safety_identifier` 标量参数；`image` 为 `type: string` + `encoding: data-url`（文档要求 Base64 以 `data:image/<格式>;base64,<数据>` 传入）。
-* 不纳入的文档参数：`optimize_prompt_options`/`layer_decomposition_options`/`sequential_image_generation_options` 为对象类型，超出 §3.2 标量取值范围；`stream`、`sequential_image_generation`、`layer_decomposition` 与应用“单图、一次性响应”解析语义冲突。
+* 首个预置：**火山方舟图片生成API**（`volcano-ark-image-generation.yaml`），依据火山方舟「图片生成」API 文档（`https://ark.volcengine.com/ark/region:cn-beijing/docs/image-generation-api`）提取 `api` 与 `params_schema`：`model`/`size`/`watermark`/`safety_identifier` 标量参数；`output_format`/`response_format`/`background` 声明 `options` 可选值与描述（§3.2，下拉框展示）；图层拆分 `layer_decomposition`（boolean 开关）与 `layer_decomposition_options.max_images`（integer）/`layer_decomposition_options.text_recognition`（boolean）配置（点号嵌套键，§3.2）；`image` 为 `type: string` + `encoding: data-url`（文档要求 Base64 以 `data:image/<格式>;base64,<数据>` 传入）。
+* 不纳入的文档参数：`optimize_prompt_options`/`sequential_image_generation_options` 仍为对象类型且子字段超出本应用需求，不纳入；`stream`（流式响应）与应用“一次性响应”解析语义冲突。图层拆分（`layer_decomposition`）与组图（`sequential_image_generation`）返回多图，已由 §7.2 多图解析 + §11.3 多图展示支持（预置仅纳入图层拆分参数）。
 
 ***
 
@@ -338,23 +363,27 @@ Content-Type: application/json
 
 **system_prompt 注入**：拼入 `prompt` 前缀（`{system_prompt}\n\n{user_prompt}`），因为 images/edits 类接口通常无独立 system 字段。
 
-**params 合并**：`params_schema` 的 `default` 与用户覆盖值按 key 逐个作为额外参数（multipart 表单字段 / JSON 字段）；保留项 `image` 不参与合并；key 为 schema 白名单之外的输入直接丢弃并 warn。
+**params 合并**：`params_schema` 的 `default` 与用户覆盖值按 key 逐个作为额外参数（multipart 表单字段 / JSON 字段）；保留项 `image` 不参与合并；key 为 schema 白名单之外的输入直接丢弃并 warn；声明了 `options` 的参数取值不在枚举内直接报错；点号嵌套键（§3.2）在 JSON 路线展开为嵌套对象，multipart 路线展开为点号字段名文本字段（如 `layer_decomposition_options.max_images=30`）。
 
 ### 7.2 响应解析
 
 ```jsonc
 // 期望形态（OpenAI images/edits 风格）
 { "data": [ { "b64_json": "..." } ] }
-// 或 { "data": [ { "url": "https://..." } ] }
+// 或 { "data": [ { "url": "https://..." }, { "url": "https://..." } ] }
 ```
 
-* `b64_json` → 解码写 `cache/results/<id>.png`；
-* `url` → 下载落盘同路径；下载失败时 `result_ref` 保留 URL 供前端直显；
-* 无法解析 → `AppError::ApiUnexpectedResponse`（附 HTTP 状态码与截断的响应前 512 字节，**过 api_key 一律剔除**）。
+* `data` 数组**全量解析**：每项取 `b64_json` 或 `url`，顺序保持接口返回顺序（图层拆分场景为底图 + 各图层，含 `z_index`/`name`/`description`/`bounding_box` 等元信息，MVP 只取图片本体）；兼容顶层 `b64_json`/`url` 单图形态；
+* `b64_json` → 解码写 `cache/results/<id>-<n>.png`（n 从 1 起）；
+* `url` → 下载落盘同路径；下载失败时该条引用保留 URL 供前端直显；
+* 无任何图片且无 `error.message` → `AppError::ApiUnexpectedResponse`（附 HTTP 状态码与截断的响应前 512 字节，**过 api_key 一律剔除**）。
+* 消息侧：`result_refs` 存全部引用，`result_ref` 同步置为第一张（向后兼容），前端全部展示（§11.3）。
 
 ### 7.3 HTTP 客户端
 
 `ureq`（阻塞式，体积远小于 reqwest+tokio 全家桶，符合 DMG ≤ 25MB）；超时：连接 10 s、整体 120 s；重试：MVP 不自动重试（由用户手动重试，语义更清晰）。
+
+**响应体上限**：`read_to_vec` 默认 10MB 不够容纳图层拆分/组图的多张 Base64 图，统一用 `with_config().limit(256MB)` 读取（请求体与 `url` 下载同上限）；响应整体读入内存后解析，超大结果建议配置 `response_format=url`（链接下载同样受限但单张可控）。
 
 ***
 
@@ -439,7 +468,7 @@ pub enum AppError {
 | `get_settings` / `save_settings` | `AppSettings` | `AppSettings` | `system_prompt` 可空→默认 |
 | `export_provider` | `file, dest` | — | |
 | `import_provider` | `src, overwrite?: bool, new_name?: string` | `ProviderInfo` | 冲突返回 NameConflict |
-| `list_messages` | — | `Message[]` | 启动加载 |
+| `list_messages` | — | `Message[]` | 启动加载；助手消息含 `result_refs`（全部生成结果，多图场景，§7.2） |
 | `send_message` | `{ image_path, prompt, provider_file, param_overrides }` | `{ user: Message, assistant: Message }` | §6 流水线；**API 失败时消息已落盘**（user=done，assistant=failed 脱敏摘要），命令返回脱敏错误，前端刷新后可重试；**阻塞工作（压缩 + API 调用）在 `spawn_blocking` 线程池执行**，不阻塞主线程（否则 WebView 卡死、鼠标转圈） |
 | `retry_message` | `message_id`（failed 的 assistant 消息 id） | `Message` | 以前序 user 消息的 image_ref/text/params 重跑；不新增消息，原地更新该 assistant 消息；同 `send_message` 走 `spawn_blocking` |
 | `get_cache_stats` | — | `CacheStats` | 图片/结果缓存条数与字节数 |
@@ -485,7 +514,7 @@ src/
 | PRD 要求 | 实现 |
 | -------- | ---- |
 | 顶部当前配置 + 快速切换 | `settings.current_provider_file` 驱动下拉；切换调 `set_current_provider`，历史消息不动 |
-| 高级参数 Popover | 入口按钮是 `<header>` 的直接子节点、排在「当前配置」下拉之后、靠最右（ghost 图标按钮，`aria-label=高级参数`）；`ui/popover.tsx`（`@ui-sdk/solid/popover` 包装，`side=bottom` `align=end`）内渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填）；参数值状态在 `pages/Chat.tsx`（`paramOverrides` 信号），发送时随 `send_message` 提交并清空；`params_schema` 无可用字段时不显示入口 |
+| 高级参数 Popover | 入口按钮是 `<header>` 的直接子节点、排在「当前配置」下拉之后、靠最右（ghost 图标按钮，`aria-label=高级参数`）；`ui/popover.tsx`（`@ui-sdk/solid/popover` 包装，`side=bottom` `align=end`）内渲染 `ParamFields`（string/number/boolean 控件 + 默认值回填；声明 `options` 的参数用 `NativeSelect` 下拉展示与切换，选项描述随选项展示、`description` 以 title 提示展示）；参数值状态在 `pages/Chat.tsx`（`paramOverrides` 信号），发送时随 `send_message` 提交并清空；`params_schema` 无可用字段时不显示入口 |
 | 失败重试 | `MessageItem` 对 `status=failed` 显示“重试”，调 `retry_message` |
 | 发送即上屏 | 点击发送先清空输入并乐观上屏用户消息（`status=pending`，image_ref 为选定图片绝对路径），结束（成功/失败）后以 `refetch` 的落盘消息替换；调用期消息区显示 Spinner + 秒级计时，界面不阻塞（无系统等待鼠标） |
 | 右键菜单 | 前端 `contextmenu` 判定目标 → `show_context_menu` 弹 tauri::menu 原生菜单（光标处）；图片=保存/复制/添加到对话，选中文字=复制/剪切，输入框=粘贴（剪贴板空则禁用）；剪贴板与图片解码在 Rust，DOM 侧效果（插入/删除选区、“添加到对话”）经 `context_menu_action` 回 `lib/context-menu.ts` 执行 |
@@ -502,6 +531,7 @@ src/
 ### 11.3 消息展示
 
 * 图片缩略图走 `convertFileSrc`（asset protocol）加载本地 `image_ref`/`result_ref`；`ref_cleared` 时显示占位“图片已清理”。
+* 助手消息的**多图**（`result_refs`，图层拆分/组图）按接口返回顺序逐张缩略图横排展示，全部可点开预览；旧数据无 `result_refs` 时回退单张 `result_ref`。
 * 点击缩略图用系统预览（`shell.open` 或前端 lightbox，MVP 取前者）。
 
 ***
@@ -524,6 +554,7 @@ src/
 | Q11 | 新增配置弹窗输入框无法输入（缺陷修复） | **已关闭**：根因是 ui-sdk 受控文本组件契约为 `value` + `onValueChange`，传 `onChange` 后状态不更新、组件按微任务把 DOM 回写为旧值；且参数行 `<For>` 按引用 key、行对象每次输入都是新引用导致 DOM 重建丢焦点。已改用 `onValueChange`（含输入法组合期不提交）+ `<For keyed>` 稳定行 id，见 §11.2 受控输入契约 |
 | Q12 | 依赖登记：`tauri-plugin-clipboard-manager`（右键菜单的复制/剪切/粘贴、复制图片到剪贴板、粘贴可用性判断） | **已登记并落地**：剪贴板读写走该插件（arboard 封装）；图片由 Rust 解码为 RGBA 后写入剪贴板，**不经过 IPC 传图片字节**（D1）。注意菜单项创建/弹出内部走 `run_on_main_thread_blocking`，`show_context_menu` 必须在非主线程调用 |
 | Q13 | 「保存图片」写入用户在保存对话框选定的路径，超出 AGENT.md「文件读写仅 app_config_dir/app_cache_dir」 | **已确认为用户显式选择的例外**（同 `export_provider(file, dest)`）：目标路径来自系统保存对话框而非前端任意指定，实现为纯文件拷贝，不改写缓存 |
+| Q14 | 图层拆分（火山方舟 `layer_decomposition`/`layer_decomposition_options`）+ 多图展示 + `params_schema.options` 下拉 | **已登记并落地**：`params_schema` 支持 `options`/`description` 与点号嵌套键（§3.2），`merge_params` 校验枚举并展开嵌套（§7.1）；响应 `data[]` 全量解析（§7.2），消息增 `result_refs`（`result_ref` 兼容旧数据），前端全部展示（§11.3）；预置含图层拆分开关与配置（§4.7）。注意：图层拆分仅支持单张输入图，且任一图层失败整体请求报错（接口约束，应用不额外拦截） |
 
 ***
 

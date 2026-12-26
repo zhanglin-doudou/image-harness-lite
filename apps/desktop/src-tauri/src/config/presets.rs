@@ -109,6 +109,44 @@ mod tests {
             .and_then(Value::as_str)
             .expect("model 应带默认 Model ID");
         assert_eq!(model, "doubao-seedream-5-5-261028");
+
+        // 图层拆分开关与配置（点号嵌套键，dev-design §3.2/§4.7）
+        for key in [
+            "layer_decomposition",
+            "layer_decomposition_options.max_images",
+            "layer_decomposition_options.text_recognition",
+        ] {
+            assert!(
+                schema::get_key(&preset.params_schema, key).is_some(),
+                "预置应声明图层拆分参数 {key}"
+            );
+        }
+        assert_eq!(
+            schema::get_key(&preset.params_schema, "layer_decomposition")
+                .and_then(|m| m.as_mapping())
+                .and_then(|m| get_key(m, "default")),
+            Some(&Value::Bool(false)),
+            "layer_decomposition 默认关闭"
+        );
+
+        // options 选项与描述：声明后前端以 select 展示（dev-design §3.2）
+        let background = schema::get_key(&preset.params_schema, "background")
+            .and_then(|m| m.as_mapping())
+            .expect("background 应存在");
+        let options = get_key(background, "options")
+            .and_then(Value::as_sequence)
+            .expect("background 应声明 options");
+        assert_eq!(
+            options.len(),
+            3,
+            "background 有 auto/transparent/opaque 三个选项"
+        );
+        for item in options {
+            assert!(
+                get_key(item.as_mapping().unwrap(), "description").is_some(),
+                "每个选项应带描述"
+            );
+        }
     }
 
     #[test]
