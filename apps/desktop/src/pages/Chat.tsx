@@ -79,6 +79,60 @@ export default function Chat(props: {
     }
   };
 
+  // 高级参数入口：放在 Composer「选择图片」按钮旁边（仅当前配置声明了 params_schema 时显示）
+  const paramsSlot = (
+    <Show when={hasParams()}>
+      <Popover>
+        <PopoverTrigger
+          aria-label="高级参数"
+          title="高级参数"
+          class={cn(
+            buttonVariants({ variant: 'ghost', size: 'sm' }),
+            'text-muted-foreground',
+          )}
+        >
+          {/* Inline SVG icon from Lucide (https://lucide.dev), ISC License */}
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            data-slot="icon"
+          >
+            <line x1="21" x2="14" y1="4" y2="4" />
+            <line x1="10" x2="3" y1="4" y2="4" />
+            <line x1="21" x2="12" y1="12" y2="12" />
+            <line x1="8" x2="3" y1="12" y2="12" />
+            <line x1="21" x2="16" y1="20" y2="20" />
+            <line x1="12" x2="3" y1="20" y2="20" />
+            <line x1="14" x2="14" y1="2" y2="6" />
+            <line x1="8" x2="8" y1="10" y2="14" />
+            <line x1="16" x2="16" y1="18" y2="22" />
+          </svg>
+          高级参数（单次生效）
+        </PopoverTrigger>
+        <PopoverContent side="top" align="start" class="w-120">
+          <PopoverTitle class="mb-3">高级参数</PopoverTitle>
+          <div class="flex flex-col gap-2">
+            <ParamFields
+              schema={paramSchema()}
+              value={paramOverrides()}
+              onChange={setParamOverrides}
+              disabled={
+                !currentProviderFile() || settingsLoading() || sending()
+              }
+            />
+          </div>
+        </PopoverContent>
+      </Popover>
+    </Show>
+  );
+
   return (
     <section class="flex h-full min-h-0 flex-col">
       <header class="flex items-center gap-3 border-b border-border px-6 py-3">
@@ -125,57 +179,6 @@ export default function Chat(props: {
           </Show>
         </div>
 
-        {/* 高级参数入口：header 直接子节点、排在「当前配置」下拉之后、靠最右 */}
-        <Show when={hasParams()}>
-          <Popover>
-            <PopoverTrigger
-              aria-label="高级参数"
-              title="高级参数"
-              class={cn(
-                buttonVariants({ variant: 'ghost' }),
-                'text-muted-foreground',
-              )}
-            >
-              {/* Inline SVG icon from Lucide (https://lucide.dev), ISC License */}
-              <svg
-                width="24"
-                height="24"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                data-slot="icon"
-              >
-                <line x1="21" x2="14" y1="4" y2="4" />
-                <line x1="10" x2="3" y1="4" y2="4" />
-                <line x1="21" x2="12" y1="12" y2="12" />
-                <line x1="8" x2="3" y1="12" y2="12" />
-                <line x1="21" x2="16" y1="20" y2="20" />
-                <line x1="12" x2="3" y1="20" y2="20" />
-                <line x1="14" x2="14" y1="2" y2="6" />
-                <line x1="8" x2="8" y1="10" y2="14" />
-                <line x1="16" x2="16" y1="18" y2="22" />
-              </svg>
-              高级参数（单次生效）
-            </PopoverTrigger>
-            <PopoverContent side="bottom" align="end" class="w-120">
-              <PopoverTitle class="mb-3">高级参数</PopoverTitle>
-              <div class="flex flex-col gap-2">
-                <ParamFields
-                  schema={paramSchema()}
-                  value={paramOverrides()}
-                  onChange={setParamOverrides}
-                  disabled={
-                    !currentProviderFile() || settingsLoading() || sending()
-                  }
-                />
-              </div>
-            </PopoverContent>
-          </Popover>
-        </Show>
       </header>
 
       <MessageList
@@ -197,6 +200,7 @@ export default function Chat(props: {
         disabled={!currentProviderFile() || settingsLoading()}
         sending={sending()}
         progress={sendProgress()}
+        paramsSlot={paramsSlot}
         onSend={(input) => void onSend(input)}
       />
     </section>

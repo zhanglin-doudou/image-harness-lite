@@ -17,6 +17,8 @@ interface Props {
   disabled?: boolean;
   sending?: boolean;
   progress?: string | null;
+  /** 高级参数入口（Popover），由页面提供、渲染在「选择图片」旁边 */
+  paramsSlot?: JSX.Element;
   onSend: (input: {
     imagePath: string;
     prompt: string;
@@ -113,11 +115,12 @@ export default function Composer(props: Props): JSX.Element {
                 variant="outline"
                 size="sm"
                 disabled={props.disabled || props.sending}
-                class="hover:text-sky-600 hover:border-sky-600"
+                class="text-sky-600 hover:text-sky-600 hover:border-sky-600"
                 onClick={() => void pickImage()}
               >
                 选择图片
               </Button>
+              {props.paramsSlot}
             </div>
             <span class="text-xs text-muted-foreground">
               {props.disabled

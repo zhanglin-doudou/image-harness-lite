@@ -253,7 +253,7 @@ export default function ProviderForm(props: Props): JSX.Element {
         if (!next) props.onCancel();
       }}
     >
-      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-xl lg:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             {props.mode === "create" ? "新增配置" : `编辑配置（${props.file}）`}
@@ -353,6 +353,7 @@ export default function ProviderForm(props: Props): JSX.Element {
                     />
                     <NativeSelect
                       value={row().type}
+                      class="min-w-24"
                       onChange={(e) =>
                         updateRow(index(), { type: e.currentTarget.value })
                       }
