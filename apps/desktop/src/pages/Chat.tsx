@@ -132,7 +132,7 @@ export default function Chat(props: {
               aria-label="高级参数"
               title="高级参数"
               class={cn(
-                buttonVariants({ variant: 'ghost', size: 'icon' }),
+                buttonVariants({ variant: 'ghost' }),
                 'text-muted-foreground',
               )}
             >
@@ -159,8 +159,9 @@ export default function Chat(props: {
                 <line x1="8" x2="8" y1="10" y2="14" />
                 <line x1="16" x2="16" y1="18" y2="22" />
               </svg>
+              高级参数（单次生效）
             </PopoverTrigger>
-            <PopoverContent side="bottom" align="end" class="w-80">
+            <PopoverContent side="bottom" align="end" class="w-120">
               <PopoverTitle class="mb-3">高级参数</PopoverTitle>
               <div class="flex flex-col gap-2">
                 <ParamFields

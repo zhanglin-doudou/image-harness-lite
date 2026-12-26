@@ -107,16 +107,18 @@ export default function Composer(props: Props): JSX.Element {
             }}
           />
           <InputGroupAddon align="block-end" class="justify-between">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={props.disabled || props.sending}
-              class="hover:text-sky-600 hover:border-sky-600"
-              onClick={() => void pickImage()}
-            >
-              选择图片
-            </Button>
+            <div class="flex gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={props.disabled || props.sending}
+                class="hover:text-sky-600 hover:border-sky-600"
+                onClick={() => void pickImage()}
+              >
+                选择图片
+              </Button>
+            </div>
             <span class="text-xs text-muted-foreground">
               {props.disabled
                 ? "请先在设置页配置提供商"
