@@ -1,6 +1,7 @@
 # image-harness-lite
 
 轻量 macOS 图片 AI 重绘桌面应用（Tauri 2 + SolidJS + Rust）。「上传图片 + 提示词」调用图像生成/编辑 API，完成二次修改或重绘。
+<img src="./docs/image_harness_chat.png" width="300" height="200" alt="聊天界面"><img src="./docs/image_harness_setting.png" width="300" height="200" alt="聊天界面">
 
 ## 文档
 
